@@ -685,3 +685,15 @@ def test_histories_go_from_every_account_home(image):
     seal.seal_tree(tree_mod.Tree(image.root))
     assert not image.exists('var/lib/cuems/.python_history')
     assert not image.exists('var/lib/cuems/.mysql_history')
+
+
+def test_seal_removes_the_installs_way_in(image):
+    """The install gets in as root with the org key and leaves its files there."""
+    image.write('root/.ssh/authorized_keys', ORG_KEY + '\n')
+    image.write('root/.ssh/known_hosts', 'x\n')
+    image.write('root/recipe/install.log', 'x\n')
+    image.write('root/recipe/debs/a.deb', 'x\n')
+    seal.seal_tree(tree_mod.Tree(image.root))
+    assert not image.exists('root/.ssh/authorized_keys') and not image.exists('root/.ssh/known_hosts')
+    assert not [p for p in (image.root / 'root/recipe').rglob('*') if not p.is_dir()]
+    assert image.exists('home/cuems-admin/.ssh/authorized_keys')

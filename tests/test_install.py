@@ -1,0 +1,391 @@
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""The install: manifest, the workstation side, the box side, the preseed.
+
+They prove what is refused and which commands run in which order. That a box
+installs and boots is AC1, on a rig.
+"""
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import pathlib
+import re
+import shutil
+import subprocess
+
+import pytest
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+
+
+def load(name, rel):
+    loader = importlib.machinery.SourceFileLoader(name, str(REPO / rel))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+install = load('install_tool', 'recipe/install')
+onbox = load('on_box', 'recipe/on-box')
+preseed = load('render_preseed', 'recipe/render-preseed')
+lock = load('lock_tool', 'recipe/lock')
+mf = install.manifest
+
+ORG_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleOrgKeyOnly org@example'
+
+
+def package(tmp_path, name, source='released', content=None):
+    data = (content or name).encode()
+    path = tmp_path / f'{name}_1_all.deb'
+    path.write_bytes(data)
+    return {'package': name, 'version': '1', 'file': path.name,
+            'sha256': hashlib.sha256(data).hexdigest(), 'from': source}
+
+
+def manifest_for(tmp_path, **changes):
+    data = {'id': 'base-test', 'debian': ['openssh-server'], 'snapshot': '20260101T000000Z',
+            'kernel': 'linux-image-6.1.0-1-amd64', 'debconf': ['a b/c boolean true'], 'gaps': [],
+            'generated': [], 'packages': {},
+            'local': [package(tmp_path, n) for n in ('cuems-utils', 'cuems-common')]}
+    data.update(changes)
+    return data
+
+
+# --- the manifest -----------------------------------------------------------------
+
+def test_the_shipped_manifest_is_well_formed_and_declares_what_is_missing():
+    data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
+    mf.validate(data)
+    assert data['gaps'], 'a trial manifest with no gap would be taken for a real one'
+    names = {e['package'] for e in data['local']}
+    assert 'cuems-midiconnector' not in names and 'xjadeo' not in names
+    for need in ('cloud-guest-utils', 'gdisk', 'isc-dhcp-client', 'openssh-server', 'python3'):
+        assert need in data['debian']
+
+
+def test_the_shipped_manifest_cannot_make_an_image_to_capture():
+    data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
+    reasons = mf.not_capturable(data)
+    assert any('cuems-common' in r for r in reasons) and any('kernel' in r for r in reasons)
+
+
+@pytest.mark.parametrize('changes, word', [
+    ({'gaps': [{'id': 'x', 'what': 'y'}]}, 'gap'),
+    ({'kernel': None}, 'kernel'), ({'snapshot': None}, 'snapshot')])
+def test_anything_missing_stops_a_capture_install(tmp_path, changes, word):
+    assert any(word in r for r in mf.not_capturable(manifest_for(tmp_path, **changes)))
+
+
+def test_a_package_that_is_not_released_stops_a_capture_install(tmp_path):
+    data = manifest_for(tmp_path)
+    data['local'][0]['from'] = 'testing'
+    assert any('cuems-utils' in r and 'testing' in r for r in mf.not_capturable(data))
+
+
+def test_the_companion_exception_is_not_needed_for_packages(tmp_path):
+    assert mf.not_capturable(manifest_for(tmp_path)) == []
+
+
+@pytest.mark.parametrize('changes', [
+    {'id': ''}, {'id': 'a b'}, {'debian': 'x'}, {'debian': ['a; rm -rf x']},
+    {'debconf': ['one\ntwo b c']}, {'kernel': 'x$(y)'}, {'snapshot': 'yesterday'},
+    {'local': [{'package': 'a', 'file': '../a.deb', 'sha256': '0' * 64, 'version': '1',
+                'from': 'released'}]},
+    {'local': [{'package': 'a', 'file': 'a.deb', 'sha256': 'short', 'version': '1',
+                'from': 'released'}]},
+    {'local': [{'package': 'a', 'file': 'a.deb', 'sha256': '0' * 64, 'version': '1',
+                'from': 'somewhere'}]}])
+def test_a_manifest_that_could_do_harm_or_means_nothing_is_refused(tmp_path, changes):
+    """Its words end up in commands run as root on the box."""
+    with pytest.raises(ValueError):
+        mf.validate(manifest_for(tmp_path, **changes))
+
+
+# --- the workstation side ---------------------------------------------------------------
+
+def test_every_package_file_is_found_and_matches_its_checksum(tmp_path):
+    data = manifest_for(tmp_path)
+    found = install.find_packages(data, [tmp_path])
+    assert [p.name for p in found] == [e['file'] for e in data['local']]
+
+
+def test_a_changed_package_file_is_refused(tmp_path):
+    data = manifest_for(tmp_path)
+    (tmp_path / data['local'][0]['file']).write_bytes(b'something else')
+    with pytest.raises(install.Refused, match='checksum'):
+        install.find_packages(data, [tmp_path])
+
+
+def test_a_missing_package_file_is_refused(tmp_path):
+    data = manifest_for(tmp_path)
+    (tmp_path / data['local'][1]['file']).unlink()
+    with pytest.raises(install.Refused, match='not found'):
+        install.find_packages(data, [tmp_path])
+
+
+@pytest.mark.parametrize('host', ['localhost', 'root@localhost', '127.0.0.1', 'root@::1', '',
+                                  '-oProxyCommand=x', 'root@a b'])
+def test_the_install_never_aims_at_this_machine_or_at_nonsense(host):
+    with pytest.raises(install.Refused):
+        install.check_target(host, own_names={'myself'})
+
+
+def test_nor_at_this_machine_by_its_name():
+    with pytest.raises(install.Refused, match='this machine'):
+        install.check_target('root@myself', own_names={'myself'})
+
+
+def plan(tmp_path, trial=False, **changes):
+    data = manifest_for(tmp_path, **changes)
+    path = tmp_path / 'm.json'
+    path.write_text(json.dumps(data))
+    return install.plan('root@box.test', path, [tmp_path], trial=trial, commit='abc1234')
+
+
+def test_a_capture_install_with_gaps_is_refused_before_anything_is_copied(tmp_path):
+    with pytest.raises(install.Refused, match='--trial'):
+        plan(tmp_path, gaps=[{'id': 'x', 'what': 'y'}])
+
+
+def test_the_commands_copy_then_run_once_on_one_connection(tmp_path):
+    commands = plan(tmp_path)
+    assert [c[0] for c in commands] == ['ssh', 'scp', 'ssh']
+    run = commands[-1][-1]
+    assert 'systemd-run' in run and '--wait' in run and '/root/recipe/on-box' in run
+    assert 'cat /root/recipe/install.log' in run and '--trial' not in run
+    for command in commands:
+        assert 'StrictHostKeyChecking=no' not in ' '.join(command)
+
+
+def test_a_trial_install_says_so_to_the_box(tmp_path):
+    assert '--trial' in plan(tmp_path, trial=True)[-1][-1]
+
+
+def test_a_dry_run_runs_nothing(tmp_path, capsys, monkeypatch):
+    data = manifest_for(tmp_path)
+    path = tmp_path / 'm.json'
+    path.write_text(json.dumps(data))
+    # Reading the recipe's commit is the one thing it may run.
+    monkeypatch.setattr(install, 'recipe_commit', lambda: 'abc1234')
+    monkeypatch.setattr(install.subprocess, 'run', lambda *a, **k: pytest.fail('ran'))
+    assert install.main(['--host', 'root@box.test', '--manifest', str(path), '--debs',
+                         str(tmp_path), '--dry-run']) == 0
+    assert 'systemd-run' in capsys.readouterr().out
+
+
+# --- the box side ------------------------------------------------------------------------
+
+class Box:
+    def __init__(self, root, manifest):
+        self.root = pathlib.Path(root)
+        self.commands = []
+        self.installed = False
+        self.fail = None
+        self.write('etc/debian_version', '12.9\n')
+        stage = self.root / 'root/recipe'
+        (stage / 'debs').mkdir(parents=True)
+        (stage / 'templates').mkdir()
+        for e in manifest['local']:
+            (stage / 'debs' / e['file']).write_bytes(b'x')
+        for name in ('settings.xml', 'network_map.xml'):
+            shutil.copy(REPO / 'recipe/templates' / name, stage / 'templates' / name)
+        self.write('etc/cuems/net-mode.conf', 'NET_MODE=auto\nAP_ARMED=yes\n')
+        (self.root / 'opt/cuems_library/projects').mkdir(parents=True)
+
+    def write(self, rel, text):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def read(self, rel):
+        return (self.root / rel).read_text()
+
+    def exists(self, rel):
+        return (self.root / rel).exists()
+
+    def run(self, argv, **kwargs):
+        self.commands.append(list(argv))
+        line = ' '.join(argv)
+        if self.fail and self.fail in line:
+            return subprocess.CompletedProcess(argv, 1, '', 'boom')
+        if argv[0] == 'dpkg-query' and argv[-1] == 'cuems-common':
+            return subprocess.CompletedProcess(argv, 0 if self.installed else 1,
+                                               'install ok installed' if self.installed else '', '')
+        if argv[:2] == ['apt-get', 'install'] or ('apt-get' in argv and 'install' in argv):
+            self.installed = True
+            self.at_install = {'image-release': self.exists('etc/cuems/image-release')}
+        if argv[0] == 'cuems-set-role':
+            self.at_role = self.read('etc/cuems/settings.xml')
+        return subprocess.CompletedProcess(argv, 0, '', '')
+
+    def index(self, word):
+        return next(i for i, c in enumerate(self.commands) if word in ' '.join(c))
+
+
+@pytest.fixture
+def setup(tmp_path):
+    data = manifest_for(tmp_path)
+    return Box(tmp_path / 'box', data), data
+
+
+def go(box, data, trial=False):
+    onbox.install(box.root, data, trial=trial, commit='abc1234', run=box.run, today='2026-01-02')
+
+
+def test_it_installs_everything_in_one_apt_run_with_the_local_files(setup):
+    box, data = setup
+    go(box, data)
+    installs = [c for c in box.commands if 'apt-get' in c and 'install' in c]
+    assert len(installs) == 1
+    line = ' '.join(installs[0])
+    assert '--no-install-recommends' in line and 'openssh-server' in line
+    assert data['kernel'] in line
+    assert all(f'/root/recipe/debs/{e["file"]}' in line for e in data['local'])
+
+
+def test_the_image_release_is_there_before_the_packages(setup):
+    box, data = setup
+    go(box, data, trial=True)
+    assert box.at_install['image-release']
+    release = box.read('etc/cuems/image-release')
+    assert release == ('IMAGE_ID=base-test\nBUILD_DATE=2026-01-02\nRECIPE_COMMIT=abc1234\n'
+                       'TRIAL=yes\n')
+
+
+def test_the_born_state_is_set_by_the_role_command_on_the_templates(setup):
+    box, data = setup
+    go(box, data)
+    assert ['cuems-set-role', 'controller'] in box.commands
+    assert '00000000-0000-0000-0000-000000000000' in box.at_role
+    assert 'AP_ARMED=no' in box.read('etc/cuems/net-mode.conf')
+    assert ['systemctl', 'disable', 'cuems-nodeconf.service'] in box.commands
+    assert box.read('etc/initramfs-tools/conf.d/resume') == 'RESUME=none\n'
+
+
+def test_nothing_changes_the_network_or_reboots_or_arms(setup):
+    """A reboot before the seal would move the ports and cut the access."""
+    box, data = setup
+    go(box, data)
+    words = [' '.join(c) for c in box.commands]
+    assert not any(re.search(r'reboot|poweroff|cuems-net-mode|cuems-platform|ifup|ifdown|'
+                             r'networking', w) for w in words), words
+    assert not box.exists('var/lib/cuems/firstboot.armed')
+
+
+def test_the_services_the_packages_started_are_stopped_last(setup):
+    box, data = setup
+    go(box, data)
+    assert box.index('systemctl stop cuems-controller.target') > box.index('cuems-set-role')
+    assert box.index('systemctl stop') > box.index('apt-get -y')
+
+
+def test_a_snapshot_pins_apt_and_without_one_the_sources_are_left(setup, tmp_path):
+    box, data = setup
+    go(box, data)
+    assert 'snapshot.debian.org/archive/debian/20260101T000000Z' in box.read(
+        'etc/apt/sources.list')
+    other = Box(tmp_path / 'other', dict(data, snapshot=None))
+    other.write('etc/apt/sources.list', 'deb http://example bookworm main\n')
+    go(other, dict(data, snapshot=None), trial=True)
+    assert other.read('etc/apt/sources.list') == 'deb http://example bookworm main\n'
+
+
+@pytest.mark.parametrize('prepare, word', [
+    (lambda b: setattr(b, 'installed', True), 'fresh'),
+    (lambda b: b.write('opt/cuems_library/projects/p/x', '1'), 'projects'),
+    (lambda b: b.write('etc/debian_version', '11.1\n'), 'Debian 12'),
+])
+def test_it_refuses_a_box_that_is_not_a_fresh_debian_12(setup, prepare, word):
+    box, data = setup
+    prepare(box)
+    with pytest.raises(onbox.Refused, match=word):
+        go(box, data)
+    assert not any('apt-get' in c for c in box.commands)
+    assert not box.exists('etc/cuems/image-release')
+
+
+def test_a_failed_command_stops_there(setup):
+    box, data = setup
+    box.fail = 'apt-get -y'
+    with pytest.raises(onbox.Failed, match='apt-get'):
+        go(box, data)
+    assert not any(c[0] == 'cuems-set-role' for c in box.commands)
+
+
+# --- the preseed -----------------------------------------------------------------------
+
+def render(**changes):
+    options = dict(org_key=ORG_KEY, root_size_mb=16000, snapshot=None, hostname='cuemsbuild')
+    options.update(changes)
+    return preseed.render(**options)
+
+
+def active(text):
+    return [line for line in text.splitlines() if line.strip() and not line.startswith('#')]
+
+
+def test_the_preseed_leaves_no_placeholder_and_carries_the_key():
+    text = render()
+    assert '@@' not in text and ORG_KEY in text
+
+
+def test_the_person_at_the_box_chooses_and_confirms_the_disk():
+    """An answer file that picks a disk erases whichever one it picks."""
+    lines = '\n'.join(active(render()))
+    for question in ('partman-auto/disk', 'partman/confirm ', 'partman/confirm_nooverwrite',
+                     'partman-partitioning/confirm_write_new_label', 'grub-installer/bootdev'):
+        assert question not in lines, question
+
+
+def test_one_root_of_a_fixed_size_no_swap_and_the_removable_loader():
+    text = render()
+    assert '16000 16000 16000 ext4' in text and 'linux-swap' not in text
+    assert 'partman-basicfilesystems/no_swap boolean false' in text
+    assert 'grub-installer/force-efi-extra-removable boolean true' in text
+
+
+def test_only_the_org_key_gets_in_and_there_is_no_user_or_password():
+    text = render()
+    assert 'passwd/make-user boolean false' in text
+    assert re.search(r'passwd/root-password-crypted password !\n', text)
+    assert 'tasksel tasksel/first multiselect\n' in text
+
+
+@pytest.mark.parametrize('changes', [
+    {'org_key': ''}, {'org_key': 'not a key'}, {'org_key': ORG_KEY + "\n'; reboot; '"},
+    {'org_key': ORG_KEY + " $(x)"}, {'root_size_mb': 100}, {'snapshot': 'x'},
+    {'hostname': 'a b'}])
+def test_the_preseed_refuses_what_it_cannot_put_safely(changes):
+    with pytest.raises(ValueError):
+        render(**changes)
+
+
+@pytest.mark.skipif(not shutil.which('debconf-set-selections'), reason='no debconf here')
+def test_debconf_reads_the_preseed(tmp_path):
+    path = tmp_path / 'preseed.cfg'
+    path.write_text(render(snapshot='20260101T000000Z'))
+    done = subprocess.run(['debconf-set-selections', '--checkonly', str(path)],
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+
+
+# --- the package list, and what the seal now removes -----------------------------------
+
+def test_lock_prints_the_installed_packages_of_a_disk(tmp_path, capsys):
+    status = tmp_path / 'var/lib/dpkg'
+    status.mkdir(parents=True)
+    (status / 'status').write_text(
+        'Package: b\nStatus: install ok installed\nVersion: 2\n\n'
+        'Package: a\nStatus: install ok installed\nVersion: 1\n\n'
+        'Package: gone\nStatus: deinstall ok config-files\nVersion: 3\n\n')
+    assert lock.main(['--root', str(tmp_path)]) == 0
+    assert json.loads(capsys.readouterr().out) == {'a': '1', 'b': '2'}
+
+
+def test_lock_refuses_a_tree_without_a_package_database(tmp_path):
+    assert lock.main(['--root', str(tmp_path)]) == 2

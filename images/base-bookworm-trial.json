@@ -1,0 +1,300 @@
+{
+  "id": "base-bookworm-trial",
+  "debian": [
+    "amd64-microcode",
+    "bridge-utils",
+    "cloud-guest-utils",
+    "efibootmgr",
+    "firmware-amd-graphics",
+    "firmware-iwlwifi",
+    "firmware-misc-nonfree",
+    "firmware-realtek",
+    "firmware-sof-signed",
+    "gdisk",
+    "grub-efi-amd64",
+    "ifupdown",
+    "intel-microcode",
+    "isc-dhcp-client",
+    "jackd2",
+    "openssh-server",
+    "python3",
+    "smartmontools",
+    "sudo",
+    "tpm2-tools"
+  ],
+  "snapshot": null,
+  "kernel": null,
+  "local": [
+    {
+      "package": "audiowaveform",
+      "version": "1.10.2",
+      "file": "audiowaveform_1.10.2-1-12_amd64.deb",
+      "sha256": "63ef3226097e7dc7f17104b353f540f3d423191d675fdde4d00665fca231c5cf",
+      "from": "released"
+    },
+    {
+      "package": "cuems-audioplayer",
+      "version": "0.0.3-12",
+      "file": "cuems-audioplayer_0.0.3-12_amd64.deb",
+      "sha256": "93243b7096132f780b53235d122767894b0da13397350f51401de8ee8a3136e4",
+      "from": "released",
+      "note": "known fault (aborts on an extensible WAV): no image with it is current"
+    },
+    {
+      "package": "cuems-common",
+      "version": "1.3.0-27~base2",
+      "file": "cuems-common_1.3.0-27~base2_all.deb",
+      "sha256": "bfd6ca89411631484547ca98eb4780f321cf350352e4b64423fe83e501f11581",
+      "from": "trial",
+      "note": "the base-image work is not released; the released cuems-common cannot make an image"
+    },
+    {
+      "package": "cuems-dmxplayer",
+      "version": "0.0.0-7",
+      "file": "cuems-dmxplayer_0.0.0-7_amd64.deb",
+      "sha256": "753171ab5894dd7c7aeae7f1acbaff95d98b2036cb4c589bb266146110166124",
+      "from": "released"
+    },
+    {
+      "package": "cuems-editor",
+      "version": "0.1.0rc1-7",
+      "file": "cuems-editor_0.1.0rc1-7_all.deb",
+      "sha256": "63c47ceea2c07c9041890177a3abedcbd1857c3952638d168bcebd1716af19ec",
+      "from": "released"
+    },
+    {
+      "package": "cuems-engine",
+      "version": "0.1.0rc6-5",
+      "file": "cuems-engine_0.1.0rc6-5_all.deb",
+      "sha256": "7ac247fb3ad63ee7e0514f96a76538c88ec04becb065d0b59b168ea88ac7019f",
+      "from": "released"
+    },
+    {
+      "package": "cuems-gradient-motiond",
+      "version": "0.3.1-1",
+      "file": "cuems-gradient-motiond_0.3.1-1_amd64.deb",
+      "sha256": "3e15fb21781f3bd556eefee83c5280830a19a5635aff49c4de45ccc08f3a4cf9",
+      "from": "released"
+    },
+    {
+      "package": "cuems-jack-volume",
+      "version": "0.1.0-1",
+      "file": "cuems-jack-volume_0.1.0-1_amd64.deb",
+      "sha256": "d8d689cf4fdd9b3d2ea713e73b1aaca0ca606743ec2308b1b2276cfe70c3c506",
+      "from": "released"
+    },
+    {
+      "package": "cuems-midi-connector",
+      "version": "0.1.0-2",
+      "file": "cuems-midi-connector_0.1.0-2_all.deb",
+      "sha256": "f9106836624c168eb4a3b2079807d80974507bb6e0d1cf8023bf653485ae478b",
+      "from": "testing",
+      "note": "not in release yet"
+    },
+    {
+      "package": "cuems-nodeconf",
+      "version": "0.1.0-7",
+      "file": "cuems-nodeconf_0.1.0-7_all.deb",
+      "sha256": "ff06b64f3cec67511de1e74a96a2f9db14e22e10c8828adf7d847851df0ee101",
+      "from": "released"
+    },
+    {
+      "package": "cuems-power-bridge",
+      "version": "0.3.2-1",
+      "file": "cuems-power-bridge_0.3.2-1_all.deb",
+      "sha256": "7c0b98a8812981186f8e8122aaca96909560e2867c1e4dce8ca1d69cf95d99d2",
+      "from": "released"
+    },
+    {
+      "package": "cuems-thermalmon",
+      "version": "0.1.5-1",
+      "file": "cuems-thermalmon_0.1.5-1_all.deb",
+      "sha256": "f3c6271c6abbcd8f0663b4670242616913abfc9d3a4343f86e15c59861e0307e",
+      "from": "released"
+    },
+    {
+      "package": "cuems-utils",
+      "version": "0.1.0rc17",
+      "file": "cuems-utils_0.1.0rc17_amd64.deb",
+      "sha256": "9f8424aaf20cbcbd00116c83e606372dea7803a69a48dd45c8fdf716e5c97999",
+      "from": "released"
+    },
+    {
+      "package": "cuems-videocomposer",
+      "version": "0.1.2-9",
+      "file": "cuems-videocomposer_0.1.2-9_amd64.deb",
+      "sha256": "b2785222c6ee884aaf6efd857113c50bdef15f87c2e665f951ac27a9efc0ef59",
+      "from": "released"
+    },
+    {
+      "package": "libmtcmaster",
+      "version": "0.0.2-1",
+      "file": "libmtcmaster_0.0.2-1_amd64.deb",
+      "sha256": "c6b651d9bb1317b38e9d84e21e125ac25e8ca92d833fa2e4cb39ca4cb728c958",
+      "from": "released"
+    },
+    {
+      "package": "libola1",
+      "version": "0.10.9.nojsmin-2+cuems3",
+      "file": "libola1_0.10.9.nojsmin-2+cuems3_amd64.deb",
+      "sha256": "0ccb81e255e6d9e1acf7d26f788b35872a6a92f8e1020b50a3060bb194247804",
+      "from": "released"
+    },
+    {
+      "package": "liboscpack1",
+      "version": "1.1.0-4-cuems",
+      "file": "liboscpack1_1.1.0-4-cuems_amd64.deb",
+      "sha256": "6ff0f43a18d291fdf17a5758bbcdbe98852ec96918b203786dbcc8d3db8e5097",
+      "from": "released"
+    },
+    {
+      "package": "librtpmidid0",
+      "version": "26.06~1stagelab3",
+      "file": "librtpmidid0_26.06~1stagelab3_amd64.deb",
+      "sha256": "55c1c1e82366763ab2f2c69a56834ecbc23e10ebfc83ed49c700810500bd11f7",
+      "from": "released"
+    },
+    {
+      "package": "ola",
+      "version": "0.10.9.nojsmin-2+cuems3",
+      "file": "ola_0.10.9.nojsmin-2+cuems3_amd64.deb",
+      "sha256": "e02145dd91b3e977157623dcde7d809b685e82b21f25e159829bf3f388db2514",
+      "from": "released"
+    },
+    {
+      "package": "ola-python",
+      "version": "0.10.9.nojsmin-2+cuems3",
+      "file": "ola-python_0.10.9.nojsmin-2+cuems3_all.deb",
+      "sha256": "21fbe9db55e75ea9f9588bd8551a9248d48bc713e8dc98e40d1071825e267b05",
+      "from": "released"
+    },
+    {
+      "package": "python3-pyossia",
+      "version": "2.0.0-rc6+124+cuems4",
+      "file": "python3-pyossia_2.0.0-rc6+124+cuems4_amd64.deb",
+      "sha256": "63116b04062ecf5bdffa5c04d1d8df7e3101221b29f960364b944963a69a679b",
+      "from": "released"
+    },
+    {
+      "package": "rtpmidid",
+      "version": "26.06~1stagelab3",
+      "file": "rtpmidid_26.06~1stagelab3_amd64.deb",
+      "sha256": "d830484e446123f033fb08bd6a1600a1959f31d015b2c79f88d9eb70800d58a5",
+      "from": "released"
+    }
+  ],
+  "debconf": [
+    "jackd2 jackd/tweak_rt_limits boolean true",
+    "tzdata tzdata/Areas select Europe",
+    "tzdata tzdata/Zones/Europe select Madrid",
+    "locales locales/default_environment_locale select en_US.UTF-8",
+    "locales locales/locales_to_be_generated multiselect en_US.UTF-8 UTF-8",
+    "keyboard-configuration keyboard-configuration/layoutcode string es",
+    "keyboard-configuration keyboard-configuration/modelcode string pc105"
+  ],
+  "gaps": [
+    {
+      "id": "snapshot",
+      "what": "no snapshot.debian.org date chosen: two installs may differ"
+    },
+    {
+      "id": "kernel",
+      "what": "the kernel is not chosen (D3: the newest 6.1 that passes the long runs on both rigs); a trial takes the one the installer brought"
+    },
+    {
+      "id": "cuems-common",
+      "what": "no released cuems-common holds the base-image work"
+    },
+    {
+      "id": "audioplayer",
+      "what": "the released audioplayer has a known fault; the fix is not in release (D20)"
+    },
+    {
+      "id": "midi-connector",
+      "what": "cuems-midi-connector is not in release"
+    },
+    {
+      "id": "jackd2",
+      "what": "which jackd2: Debian's (taken here) or the headless build"
+    },
+    {
+      "id": "frontend",
+      "what": "the web UI has no package"
+    },
+    {
+      "id": "companion",
+      "what": "the Companion offline installer is not added yet (D22: pinned by sha256)"
+    },
+    {
+      "id": "power-bridge",
+      "what": "whether a box is born with the power bridge enabled"
+    },
+    {
+      "id": "boot-screen",
+      "what": "the boot screen theme is not in any package"
+    },
+    {
+      "id": "generated",
+      "what": "the list of generated files is a first guess: no real install has been checked"
+    },
+    {
+      "id": "packages",
+      "what": "the full package list comes from the first install (recipe/lock)"
+    }
+  ],
+  "generated": [
+    {
+      "path": "etc/cuems/image-release",
+      "writer": "recipe/on-box"
+    },
+    {
+      "path": "etc/cuems/settings.xml",
+      "writer": "recipe/seal"
+    },
+    {
+      "path": "etc/cuems/network_map.xml",
+      "writer": "recipe/seal"
+    },
+    {
+      "path": "etc/cuems/master.ip",
+      "writer": "cuems-set-role"
+    },
+    {
+      "path": "etc/cuems/master.lock",
+      "writer": "cuems-set-role"
+    },
+    {
+      "path": "etc/cuems/net-mode.conf",
+      "writer": "cuems-common postinst"
+    },
+    {
+      "path": "etc/cuems/power-bridge.conf",
+      "writer": "cuems-power-bridge postinst"
+    },
+    {
+      "path": "home/cuems-admin/.ssh/authorized_keys",
+      "writer": "cuems-common postinst"
+    },
+    {
+      "path": "home/cuems-admin/.bashrc",
+      "writer": "adduser"
+    },
+    {
+      "path": "home/cuems-admin/.bash_logout",
+      "writer": "adduser"
+    },
+    {
+      "path": "home/cuems-admin/.profile",
+      "writer": "adduser"
+    },
+    {
+      "path": "root/.bashrc",
+      "writer": "base-files"
+    },
+    {
+      "path": "root/.profile",
+      "writer": "base-files"
+    }
+  ],
+  "packages": {}
+}

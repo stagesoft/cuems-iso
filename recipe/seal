@@ -45,10 +45,14 @@ REMOVE = [
     ('var/lib/dhcp', lambda n: n.endswith('.leases') or n.endswith('.leases~')),
     ('var/lib/systemd', lambda n: n == 'random-seed'),
     ('boot/efi', lambda n: n == 'cuems-seed.txt'),
+    # The install's own way in, as root; cuems-admin keeps the organisation's key.
+    ('root/.ssh', lambda n: n in ('authorized_keys', 'known_hosts')),
 ]
 # Emptied; the directory stays.
 EMPTY = [('var/lib/apt/lists', ('lock', 'partial', 'auxfiles')),
-         ('var/cache/apt/archives', ('lock', 'partial')), ('var/tmp', ()), ('tmp', ())]
+         ('var/cache/apt/archives', ('lock', 'partial')), ('var/tmp', ()), ('tmp', ()),
+         # What recipe/install copied to the box, and its log.
+         ('root/recipe', ())]
 # Under var/log every file goes and every directory stays (packages made them,
 # with their owners, and their services expect them), except the journal's one
 # directory per machine.

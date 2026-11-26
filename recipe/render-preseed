@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""render-preseed - the installer's answer file for one build.
+
+    recipe/render-preseed --org-key ORG.pub --root-size-mb N [--snapshot TIME] > preseed.cfg
+
+The size of the root partition has no default: it is settled by trying (plan,
+step 2.1).
+"""
+
+import argparse
+import pathlib
+import re
+import sys
+
+TEMPLATE = pathlib.Path(__file__).resolve().parent / 'preseed.cfg.in'
+# One public key line. It goes inside quotes in a shell command run as root, so
+# nothing that means something to a shell may be in it, comment included.
+KEY = re.compile(r'(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?')
+MIN_ROOT_MB = 8000
+
+
+def render(org_key, root_size_mb, snapshot=None, hostname='cuemsbuild'):
+    org_key = org_key.strip()
+    if not KEY.fullmatch(org_key):
+        raise ValueError('the key must be one plain public key line')
+    if not isinstance(root_size_mb, int) or root_size_mb < MIN_ROOT_MB:
+        raise ValueError(f'the root partition needs at least {MIN_ROOT_MB} MB')
+    if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}', hostname):
+        raise ValueError(f'"{hostname}" is not a host name')
+    if snapshot is None:
+        mirror = ('d-i mirror/country string manual\n'
+                  'd-i mirror/http/hostname string deb.debian.org\n'
+                  'd-i mirror/http/directory string /debian\n'
+                  'd-i mirror/http/proxy string')
+    else:
+        if not re.fullmatch(r'\d{8}T\d{6}Z', snapshot):
+            raise ValueError('the snapshot is a time such as 20260101T000000Z')
+        mirror = ('d-i mirror/country string manual\n'
+                  'd-i mirror/http/hostname string snapshot.debian.org\n'
+                  f'd-i mirror/http/directory string /archive/debian/{snapshot}\n'
+                  'd-i mirror/http/proxy string\n'
+                  'd-i apt-setup/services-select multiselect\n'
+                  'd-i debian-installer/allow_unauthenticated boolean false\n'
+                  'd-i apt-setup/check_valid_until boolean false')
+    text = TEMPLATE.read_text()
+    for name, value in (('HOSTNAME', hostname), ('MIRROR', mirror),
+                        ('ROOT_MB', str(root_size_mb)), ('ORG_KEY', org_key)):
+        text = text.replace(f'@@{name}@@', value)
+    return text
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='render-preseed', description=__doc__.split('\n')[0])
+    parser.add_argument('--org-key', required=True, help="file with the organisation's public key")
+    parser.add_argument('--root-size-mb', type=int, required=True)
+    parser.add_argument('--snapshot')
+    parser.add_argument('--hostname', default='cuemsbuild')
+    args = parser.parse_args(argv)
+    try:
+        key = pathlib.Path(args.org_key).read_text()
+        key = '\n'.join(l for l in key.splitlines() if l.strip() and not l.startswith('#'))
+        sys.stdout.write(render(key, args.root_size_mb, args.snapshot, args.hostname))
+    except (OSError, ValueError) as e:
+        print(f'render-preseed: {e}', file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

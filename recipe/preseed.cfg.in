@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+#
+# Debian 12 installer answers for the build box of the base image. Make the file
+# with recipe/render-preseed. UNTESTED on a box.
+#
+# On purpose, the installer is NOT told which disk to use and does not confirm
+# for itself: whoever stands at the box chooses the disk and confirms that it is
+# to be erased.
+
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select es
+d-i time/zone string Europe/Madrid
+d-i clock-setup/utc boolean true
+
+d-i netcfg/choose_interface select auto
+d-i netcfg/get_hostname string @@HOSTNAME@@
+d-i netcfg/hostname string @@HOSTNAME@@
+d-i netcfg/get_domain string
+d-i hw-detect/load_firmware boolean true
+
+@@MIRROR@@
+d-i apt-setup/non-free-firmware boolean true
+
+# No password anywhere, no user: the way in is the organisation's key, as root,
+# until cuems-common closes it and makes cuems-admin.
+d-i passwd/root-login boolean true
+d-i passwd/root-password-crypted password !
+d-i passwd/make-user boolean false
+
+# UEFI, an EFI partition and one ext4 root of a fixed size smaller than the
+# disk (the first boot grows it); no swap.
+d-i partman-efi/non_efi_system boolean true
+d-i partman-auto/method string regular
+d-i partman-partitioning/choose_label select gpt
+d-i partman-auto/expert_recipe string cuems ::            \
+    538 538 538 free $iflabel{ gpt } $reusemethod{ }      \
+        method{ efi } format{ } .                         \
+    @@ROOT_MB@@ @@ROOT_MB@@ @@ROOT_MB@@ ext4              \
+        method{ format } format{ }                        \
+        use_filesystem{ } filesystem{ ext4 }              \
+        mountpoint{ / } .
+d-i partman-auto/choose_recipe select cuems
+d-i partman-basicfilesystems/no_swap boolean false
+
+tasksel tasksel/first multiselect
+d-i pkgsel/include string openssh-server python3
+d-i pkgsel/upgrade select none
+popularity-contest popularity-contest/participate boolean false
+
+# The loader also at the removable path (EFI/BOOT/BOOTX64.EFI), so that another
+# box boots the disk with no entry in its firmware.
+d-i grub-installer/force-efi-extra-removable boolean true
+d-i grub-installer/only_debian boolean true
+
+d-i preseed/late_command string                                          \
+    in-target mkdir -p -m 0700 /root/.ssh ;                              \
+    in-target sh -c 'echo "@@ORG_KEY@@" > /root/.ssh/authorized_keys' ;   \
+    in-target chmod 0600 /root/.ssh/authorized_keys
+
+d-i finish-install/reboot_in_progress note

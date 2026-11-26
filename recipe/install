@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""install - put the packages and the born state on a freshly installed build box.
+
+    recipe/install --host root@BOX --manifest images/ID.json --debs DIR [--debs DIR]
+                   [--trial] [--dry-run]
+
+Run from the workstation, after the Debian install (preseed). It checks every
+local package against the manifest's checksums, copies them with the box side of
+the recipe, and runs that as ONE root process on one connection, not tied to it:
+installing cuems-common replaces the box's SSH host keys and closes root login,
+so there is no second connection to count on.
+
+Without --trial the install is meant to be captured, and it is refused while the
+manifest has any gap or any package that is not released.
+
+Exit codes: 0 done; 1 the box side failed; 2 refused, nothing was copied.
+"""
+
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import socket
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.append(str(HERE / 'lib'))
+import manifest  # noqa: E402
+
+STAGE = '/root/recipe'
+# What the box side needs besides the packages.
+BOX_FILES = ('on-box', 'lib', 'templates')
+
+
+class Refused(Exception):
+    pass
+
+
+def check_target(host, own_names):
+    match = re.fullmatch(r'(?:[a-z_][a-z0-9_-]*@)?([A-Za-z0-9][A-Za-z0-9.:-]*)', host or '')
+    if not match:
+        raise Refused(f'"{host}" is not a [user@]host')
+    name = match.group(1).lower()
+    if name in ('localhost', '::1') or name.startswith('127.') or name in own_names:
+        raise Refused(f'"{host}" is this machine')
+
+
+def own_names():
+    full = socket.gethostname().lower()
+    return {full, full.split('.')[0], f'{full.split(".")[0]}.local'}
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def find_packages(data, directories):
+    """The file of each local package, in manifest order, checksum verified."""
+    found = []
+    for entry in data['local']:
+        paths = [pathlib.Path(d) / entry['file'] for d in directories]
+        path = next((p for p in paths if p.is_file()), None)
+        if path is None:
+            raise Refused(f'{entry["file"]} not found in {", ".join(map(str, directories))}')
+        if sha256(path) != entry['sha256']:
+            raise Refused(f'{path}: the checksum is not the manifest\'s')
+        found.append(path)
+    return found
+
+
+def recipe_commit():
+    done = subprocess.run(['git', '-C', str(HERE), 'describe', '--always', '--dirty'],
+                          capture_output=True, text=True)
+    return done.stdout.strip() or 'unknown'
+
+
+def plan(host, manifest_path, directories, trial, commit):
+    """The commands to run. Raises Refused before anything is copied."""
+    check_target(host, own_names())
+    data = json.loads(pathlib.Path(manifest_path).read_text())
+    manifest.validate(data)
+    if not trial:
+        reasons = manifest.not_capturable(data)
+        if reasons:
+            raise Refused('this manifest cannot make an image to capture:\n  - '
+                          + '\n  - '.join(reasons) + '\nUse --trial for a rig.')
+        if commit.endswith('-dirty') or commit == 'unknown':
+            raise Refused(f'the recipe is not a clean commit ({commit})')
+    packages = find_packages(data, directories)
+    if not re.fullmatch(r'[A-Za-z0-9.-]+', commit):
+        raise Refused(f'odd recipe commit name: {commit}')
+    ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=15', host]
+    prepare = ssh + [f'mkdir -p {STAGE}/debs']
+    copy_files = [str(HERE / name) for name in BOX_FILES] + [str(manifest_path)]
+    copy = ['scp', '-r', '-o', 'BatchMode=yes', *copy_files, *map(str, packages),
+            f'{host}:{STAGE}/']
+    run = (f'cd {STAGE} && mv -f -- *.deb debs/ && mv -f -- {pathlib.Path(manifest_path).name} '
+           f'manifest.json && systemd-run --unit=cuems-recipe --wait '
+           f'-p StandardOutput=file:{STAGE}/install.log -p StandardError=file:{STAGE}/install.log '
+           f'/usr/bin/python3 {STAGE}/on-box --manifest {STAGE}/manifest.json --commit {commit}'
+           f'{" --trial" if trial else ""}; code=$?; cat {STAGE}/install.log; exit $code')
+    return [prepare, copy, ssh + [run]]
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='install', description=__doc__.split('\n')[0])
+    parser.add_argument('--host', required=True, help='[user@]host of the build box')
+    parser.add_argument('--manifest', required=True)
+    parser.add_argument('--debs', action='append', required=True,
+                        help='a directory with the local packages (may be repeated)')
+    parser.add_argument('--trial', action='store_true',
+                        help='a rig install: gaps allowed, never captured')
+    parser.add_argument('--dry-run', action='store_true', help='print the commands, run nothing')
+    args = parser.parse_args(argv)
+    try:
+        commands = plan(args.host, args.manifest, args.debs, args.trial, recipe_commit())
+    except (Refused, ValueError, OSError) as e:
+        print(f'install: REFUSED: {e}', file=sys.stderr)
+        return 2
+    for command in commands:
+        if args.dry_run:
+            print(' '.join(command))
+            continue
+        if subprocess.run(command).returncode != 0:
+            print(f'install: FAILED: {command[0]}. The log, if the box side ran, is '
+                  f'{STAGE}/install.log on the box.', file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -11,18 +11,37 @@ build box, sealed, captured with Clonezilla, and written to every FormitGo box.
 The image holds no identity; each box makes its own at its first boot
 (cuems-common, `docs/first-boot.md`).
 
-**State: being written.** `seal` and `image-check` exist and are tested on
-made-up file trees only. The install itself (preseed, install script, manifest)
-is not written yet. Nothing here has run on a box.
+**State: written, never run on a box.** Everything is tested on made-up file
+trees only. The one manifest is a **trial** one: it declares what is still
+missing, and the install refuses to make an image to capture while anything is.
 
 ## The order of an image
 
-1. Install Debian 12 on the build box. *(not written yet)*
-2. Run the install script: packages and born state. *(not written yet)*
+1. Install Debian 12 on the build box:
+   `recipe/render-preseed --org-key ORG.pub --root-size-mb N > preseed.cfg`,
+   then boot the installer with it. **You choose the disk and confirm erasing it.**
+2. From the workstation, packages and born state:
+   `recipe/install --host root@BOX --manifest images/ID.json --debs DIR [--trial]`
 3. **Do not boot it again.** From a live system, with the disk mounted:
    `sudo recipe/seal --root /mnt/target`
 4. `sudo recipe/image-check --root /mnt/target --manifest images/ID.json --site-names SITES.txt --deny-uuids UUIDS.txt --org-key ORG.pub`
 5. Capture with Clonezilla only if the check says the disk may be captured.
+
+## `install`
+
+It checks every local package against the checksum in the manifest, copies them
+with the box side (`recipe/on-box`) and runs that once, as root, on one
+connection: installing cuems-common replaces the box's SSH host keys and closes
+root login. The box side installs everything in one apt run, sets the born state
+(`cuems-set-role controller`, access point not armed, cuems-nodeconf off) and
+stops the services. It does not change the running network, reboot, arm the
+first boot or apply platform settings. **Do not reboot the box afterwards.**
+
+Without `--trial` it refuses a manifest with a gap, an unnamed kernel or apt
+snapshot, a package that is not released, or an uncommitted recipe.
+
+After a first install, `sudo recipe/lock --root /mnt/target` prints the package
+list that goes into the manifest's `packages`.
 
 ## `seal`
 
@@ -68,6 +87,10 @@ The manifest is a JSON file with:
 
 ## Not verified
 
+- The preseed on a real installer (debconf accepts its syntax; the partition
+  recipe has not run).
+- The install on a real box. That the whole package set installs together was
+  only simulated with apt against Debian 12's indexes.
 - That `image-check` raises no false alarm on a real install: it has only seen
   made-up trees.
 - That the live system used for sealing has `python3`.
