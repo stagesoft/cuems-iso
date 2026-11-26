@@ -59,8 +59,12 @@ def sources(snapshot):
             f'bookworm-security {parts}\n')
 
 
-def check_fresh(root, run):
+def check_fresh(root, run, token):
     """Everything that can say no is asked before the first change."""
+    mark = root / manifest.TOKEN_FILE
+    if not mark.is_file() or mark.read_text().strip() != token:
+        raise Refused(f'this is not the build box of this build: /{manifest.TOKEN_FILE} is not '
+                      'there or holds another token')
     version = (root / 'etc/debian_version')
     if not version.is_file() or version.read_text().split('.')[0].strip() != '12':
         raise Refused('this is not Debian 12')
@@ -74,7 +78,7 @@ def check_fresh(root, run):
             raise Refused(f'the library holds {part}: this is a box in use')
 
 
-def install(root, data, trial, commit, run=run_command, today=None):
+def install(root, data, trial, commit, token, run=run_command, today=None):
     root = pathlib.Path(root)
 
     def must(argv, **kwargs):
@@ -84,7 +88,7 @@ def install(root, data, trial, commit, run=run_command, today=None):
             raise Failed(f'{" ".join(argv[:6])} … failed ({done.returncode}): '
                          f'{(getattr(done, "stderr", "") or "").strip()[-500:]}')
 
-    check_fresh(root, run)
+    check_fresh(root, run, token)
 
     today = today or datetime.date.today().isoformat()
     write(root, 'etc/cuems/image-release',
@@ -92,6 +96,8 @@ def install(root, data, trial, commit, run=run_command, today=None):
           + ('TRIAL=yes\n' if trial else ''))
     # No swap, and nothing to resume from.
     write(root, 'etc/initramfs-tools/conf.d/resume', 'RESUME=none\n')
+    # Every box's drivers, not only the build box's: set before any initramfs is made.
+    write(root, 'etc/initramfs-tools/conf.d/cuems-modules', 'MODULES=most\n')
     if data.get('snapshot'):
         write(root, 'etc/apt/sources.list', sources(data['snapshot']))
     if data.get('debconf'):
@@ -129,29 +135,40 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='on-box')
     parser.add_argument('--manifest', required=True)
     parser.add_argument('--commit', required=True)
+    parser.add_argument('--box-token', required=True)
     parser.add_argument('--trial', action='store_true')
     args = parser.parse_args(argv)
     if os.geteuid() != 0:
         print('on-box: this needs root', file=sys.stderr)
         return 2
+    before = host_keys()
+    code = 0
     try:
         data = json.loads(pathlib.Path(args.manifest).read_text())
         manifest.validate(data)
         if not args.trial and manifest.not_capturable(data):
             raise Refused('this manifest cannot make an image to capture')
-        install(pathlib.Path('/'), data, trial=args.trial, commit=args.commit)
+        install(pathlib.Path('/'), data, trial=args.trial, commit=args.commit,
+                token=args.box_token)
     except Refused as e:
         print(f'on-box: REFUSED, nothing changed: {e}', file=sys.stderr)
-        return 2
+        code = 2
     except (Failed, OSError, ValueError) as e:
         print(f'on-box: FAILED: {e}', file=sys.stderr)
-        return 1
-    # The package gave the box new SSH host keys: say which, on the connection
-    # that was already open.
-    for key in sorted(pathlib.Path('/etc/ssh').glob('ssh_host_*_key.pub')):
-        subprocess.run(['ssh-keygen', '-lf', str(key)])
-    print('on-box: done. DO NOT REBOOT: seal this disk from a live system.')
-    return 0
+        code = 1
+    # cuems-common gives the box new SSH host keys and closes root login. Whether
+    # the rest worked or not, say which keys, on the connection already open.
+    if host_keys() != before:
+        print('on-box: the SSH host keys of this box are now:', flush=True)
+        for path in sorted(pathlib.Path('/etc/ssh').glob('ssh_host_*_key.pub')):
+            subprocess.run(['ssh-keygen', '-lf', str(path)])
+    if code == 0:
+        print('on-box: done. DO NOT REBOOT: seal this disk from a live system.')
+    return code
+
+
+def host_keys():
+    return {p.name: p.read_bytes() for p in pathlib.Path('/etc/ssh').glob('ssh_host_*_key.pub')}
 
 
 if __name__ == '__main__':

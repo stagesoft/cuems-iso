@@ -16,6 +16,10 @@ FILE = re.compile(r'[A-Za-z0-9][A-Za-z0-9+.~_-]*\.deb')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 VERSION = re.compile(r'[0-9][A-Za-z0-9.+~:-]*')
 SNAPSHOT = re.compile(r'\d{8}T\d{6}Z')
+# The build box carries a mark with this shape, made for one build.
+TOKEN = re.compile(r'[0-9a-f]{32}')
+TOKEN_FILE = 'etc/cuems-build-box'
+DATED_ID = re.compile(r'base-bookworm-\d{8}\.\d+')
 # released: what the plan allows in an image. testing and trial: rigs only.
 SOURCES = ('released', 'testing', 'trial')
 
@@ -61,6 +65,8 @@ def validate(data):
 def not_capturable(data):
     """Why an install of this manifest must not be captured. Empty: it may be."""
     reasons = [f'gap "{g["id"]}": {g["what"]}' for g in data.get('gaps', [])]
+    if not DATED_ID.fullmatch(data.get('id', '')):
+        reasons.append('the image id of an image to capture is base-bookworm-<YYYYMMDD>.<n>')
     if not data.get('kernel'):
         reasons.append('no kernel is named')
     if not data.get('snapshot'):

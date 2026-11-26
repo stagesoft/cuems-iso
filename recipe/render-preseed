@@ -7,6 +7,9 @@
 
     recipe/render-preseed --org-key ORG.pub --root-size-mb N [--snapshot TIME] > preseed.cfg
 
+It makes a new token for this build and prints it: the installer leaves it on the
+box, and recipe/install needs it, so that the recipe cannot run on another box.
+
 The size of the root partition has no default: it is settled by trying (plan,
 step 2.1).
 """
@@ -14,16 +17,24 @@ step 2.1).
 import argparse
 import pathlib
 import re
+import secrets
 import sys
 
-TEMPLATE = pathlib.Path(__file__).resolve().parent / 'preseed.cfg.in'
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.append(str(HERE / 'lib'))
+import manifest  # noqa: E402
+
+TEMPLATE = HERE / 'preseed.cfg.in'
 # One public key line. It goes inside quotes in a shell command run as root, so
 # nothing that means something to a shell may be in it, comment included.
 KEY = re.compile(r'(ssh-ed25519|ssh-rsa|ecdsa-sha2-[a-z0-9-]+) [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?')
 MIN_ROOT_MB = 8000
 
 
-def render(org_key, root_size_mb, snapshot=None, hostname='cuemsbuild'):
+def render(org_key, root_size_mb, token, snapshot=None, hostname='cuemsbuild'):
+    if not manifest.TOKEN.fullmatch(token or ''):
+        raise ValueError('the build token is 32 hexadecimal characters')
     org_key = org_key.strip()
     if not KEY.fullmatch(org_key):
         raise ValueError('the key must be one plain public key line')
@@ -44,11 +55,11 @@ def render(org_key, root_size_mb, snapshot=None, hostname='cuemsbuild'):
                   f'd-i mirror/http/directory string /archive/debian/{snapshot}\n'
                   'd-i mirror/http/proxy string\n'
                   'd-i apt-setup/services-select multiselect\n'
-                  'd-i debian-installer/allow_unauthenticated boolean false\n'
-                  'd-i apt-setup/check_valid_until boolean false')
+                  'd-i debian-installer/allow_unauthenticated boolean false')
     text = TEMPLATE.read_text()
     for name, value in (('HOSTNAME', hostname), ('MIRROR', mirror),
-                        ('ROOT_MB', str(root_size_mb)), ('ORG_KEY', org_key)):
+                        ('ROOT_MB', str(root_size_mb)), ('ORG_KEY', org_key),
+                        ('TOKEN', token)):
         text = text.replace(f'@@{name}@@', value)
     return text
 
@@ -63,7 +74,10 @@ def main(argv=None):
     try:
         key = pathlib.Path(args.org_key).read_text()
         key = '\n'.join(l for l in key.splitlines() if l.strip() and not l.startswith('#'))
-        sys.stdout.write(render(key, args.root_size_mb, args.snapshot, args.hostname))
+        token = secrets.token_hex(16)
+        sys.stdout.write(render(key, args.root_size_mb, token, args.snapshot, args.hostname))
+        print(f'render-preseed: for recipe/install on the box made with this file: '
+              f'--box-token {token}', file=sys.stderr)
     except (OSError, ValueError) as e:
         print(f'render-preseed: {e}', file=sys.stderr)
         return 2

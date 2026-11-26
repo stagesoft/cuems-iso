@@ -47,6 +47,8 @@ REMOVE = [
     ('boot/efi', lambda n: n == 'cuems-seed.txt'),
     # The install's own way in, as root; cuems-admin keeps the organisation's key.
     ('root/.ssh', lambda n: n in ('authorized_keys', 'known_hosts')),
+    # The mark by which the install knew its build box.
+    ('etc', lambda n: n == 'cuems-build-box'),
 ]
 # Emptied; the directory stays.
 EMPTY = [('var/lib/apt/lists', ('lock', 'partial', 'auxfiles')),
@@ -102,7 +104,7 @@ def check_tree_is_ours(tree):
 def remove_secrets(tree):
     for directory, matches in REMOVE:
         for name in tree.children(directory):
-            if matches(name):
+            if matches(name) and not tree.is_dir(f'{directory}/{name}'):
                 tree.remove(f'{directory}/{name}')
 
 

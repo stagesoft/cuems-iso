@@ -47,6 +47,7 @@ d-i partman-basicfilesystems/no_swap boolean false
 tasksel tasksel/first multiselect
 d-i pkgsel/include string openssh-server python3
 d-i pkgsel/upgrade select none
+d-i base-installer/initramfs-tools/driver-policy select most
 popularity-contest popularity-contest/participate boolean false
 
 # The loader also at the removable path (EFI/BOOT/BOOTX64.EFI), so that another
@@ -57,6 +58,7 @@ d-i grub-installer/only_debian boolean true
 d-i preseed/late_command string                                          \
     in-target mkdir -p -m 0700 /root/.ssh ;                              \
     in-target sh -c 'echo "@@ORG_KEY@@" > /root/.ssh/authorized_keys' ;   \
-    in-target chmod 0600 /root/.ssh/authorized_keys
+    in-target chmod 0600 /root/.ssh/authorized_keys ;                    \
+    in-target sh -c 'echo "@@TOKEN@@" > /etc/cuems-build-box'
 
 d-i finish-install/reboot_in_progress note

@@ -5,8 +5,11 @@
 
 """install - put the packages and the born state on a freshly installed build box.
 
-    recipe/install --host root@BOX --manifest images/ID.json --debs DIR [--debs DIR]
-                   [--trial] [--dry-run]
+    recipe/install --host root@BOX --box-token TOKEN --manifest images/ID.json
+                   --debs DIR [--debs DIR] [--trial] [--dry-run]
+
+TOKEN is the one render-preseed printed for this build: the Debian install left
+it on the box, and the box side refuses any box without it.
 
 Run from the workstation, after the Debian install (preseed). It checks every
 local package against the manifest's checksums, copies them with the box side of
@@ -35,6 +38,8 @@ sys.path.append(str(HERE / 'lib'))
 import manifest  # noqa: E402
 
 STAGE = '/root/recipe'
+# The plan: released packages are those of this directory, and no other.
+RELEASED_DIRECTORY = 'rc1_packages'
 # What the box side needs besides the packages.
 BOX_FILES = ('on-box', 'lib', 'templates')
 
@@ -48,7 +53,8 @@ def check_target(host, own_names):
     if not match:
         raise Refused(f'"{host}" is not a [user@]host')
     name = match.group(1).lower()
-    if name in ('localhost', '::1') or name.startswith('127.') or name in own_names:
+    if (name in ('localhost', '::1', '0', '0.0.0.0', 'ip6-localhost', 'ip6-loopback')
+            or name.startswith('127.') or name in own_names):
         raise Refused(f'"{host}" is this machine')
 
 
@@ -85,9 +91,26 @@ def recipe_commit():
     return done.stdout.strip() or 'unknown'
 
 
-def plan(host, manifest_path, directories, trial, commit):
+def check_clean_recipe(manifest_path, repo=HERE.parent):
+    """What an image is made from must be exactly what the named commit holds."""
+    def git(*args):
+        return subprocess.run(['git', '-C', str(repo), *args], capture_output=True, text=True)
+
+    path = pathlib.Path(manifest_path).resolve()
+    if not path.is_relative_to(pathlib.Path(repo).resolve()) \
+            or git('ls-files', '--error-unmatch', str(path)).returncode != 0:
+        raise Refused(f'{manifest_path} is not a file of this repository')
+    status = git('status', '--porcelain', '--untracked-files=all', '--', 'recipe', 'images')
+    if status.returncode != 0 or status.stdout.strip():
+        raise Refused('recipe/ or images/ hold changes or files that are in no commit:\n'
+                      + status.stdout)
+
+
+def plan(host, manifest_path, directories, trial, commit, token, check_repo=None):
     """The commands to run. Raises Refused before anything is copied."""
     check_target(host, own_names())
+    if not manifest.TOKEN.fullmatch(token or ''):
+        raise Refused('the box token is the 32 characters render-preseed printed')
     data = json.loads(pathlib.Path(manifest_path).read_text())
     manifest.validate(data)
     if not trial:
@@ -97,25 +120,36 @@ def plan(host, manifest_path, directories, trial, commit):
                           + '\n  - '.join(reasons) + '\nUse --trial for a rig.')
         if commit.endswith('-dirty') or commit == 'unknown':
             raise Refused(f'the recipe is not a clean commit ({commit})')
+        (check_repo or check_clean_recipe)(manifest_path)
     packages = find_packages(data, directories)
+    if not trial:
+        elsewhere = [str(p) for p in packages if p.resolve().parent.name != RELEASED_DIRECTORY]
+        if elsewhere:
+            raise Refused(f'for an image to capture every package comes from '
+                          f'{RELEASED_DIRECTORY}/: {", ".join(elsewhere)}')
     if not re.fullmatch(r'[A-Za-z0-9.-]+', commit):
         raise Refused(f'odd recipe commit name: {commit}')
     ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=15', host]
     prepare = ssh + [f'mkdir -p {STAGE}/debs']
-    copy_files = [str(HERE / name) for name in BOX_FILES] + [str(manifest_path)]
+    copy_files = [str(HERE / name) for name in BOX_FILES]
     copy = ['scp', '-r', '-o', 'BatchMode=yes', *copy_files, *map(str, packages),
             f'{host}:{STAGE}/']
-    run = (f'cd {STAGE} && mv -f -- *.deb debs/ && mv -f -- {pathlib.Path(manifest_path).name} '
-           f'manifest.json && systemd-run --unit=cuems-recipe --wait '
-           f'-p StandardOutput=file:{STAGE}/install.log -p StandardError=file:{STAGE}/install.log '
-           f'/usr/bin/python3 {STAGE}/on-box --manifest {STAGE}/manifest.json --commit {commit}'
-           f'{" --trial" if trial else ""}; code=$?; cat {STAGE}/install.log; exit $code')
-    return [prepare, copy, ssh + [run]]
+    # Under a fixed name: the file's own name never reaches the box's shell.
+    send = ['scp', '-o', 'BatchMode=yes', str(manifest_path), f'{host}:{STAGE}/manifest.json']
+    log = f'{STAGE}/install.log'
+    # --collect: a failed run does not keep the unit's name taken for the next.
+    run = (f'cd {STAGE} && mv -f -- *.deb debs/ && '
+           f'systemd-run --unit=cuems-recipe --collect --wait '
+           f'-p StandardOutput=truncate:{log} -p StandardError=append:{log} '
+           f'/usr/bin/python3 {STAGE}/on-box --manifest {STAGE}/manifest.json --commit {commit} '
+           f'--box-token {token}{" --trial" if trial else ""}; code=$?; cat {log}; exit $code')
+    return [prepare, copy, send, ssh + [run]]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='install', description=__doc__.split('\n')[0])
     parser.add_argument('--host', required=True, help='[user@]host of the build box')
+    parser.add_argument('--box-token', required=True, help='the token render-preseed printed')
     parser.add_argument('--manifest', required=True)
     parser.add_argument('--debs', action='append', required=True,
                         help='a directory with the local packages (may be repeated)')
@@ -124,7 +158,8 @@ def main(argv=None):
     parser.add_argument('--dry-run', action='store_true', help='print the commands, run nothing')
     args = parser.parse_args(argv)
     try:
-        commands = plan(args.host, args.manifest, args.debs, args.trial, recipe_commit())
+        commands = plan(args.host, args.manifest, args.debs, args.trial, recipe_commit(),
+                        args.box_token)
     except (Refused, ValueError, OSError) as e:
         print(f'install: REFUSED: {e}', file=sys.stderr)
         return 2

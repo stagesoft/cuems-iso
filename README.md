@@ -20,8 +20,10 @@ missing, and the install refuses to make an image to capture while anything is.
 1. Install Debian 12 on the build box:
    `recipe/render-preseed --org-key ORG.pub --root-size-mb N > preseed.cfg`,
    then boot the installer with it. **You choose the disk and confirm erasing it.**
+   It prints a **build token**; keep it for the next step. Language, time zone
+   and keyboard are set here, and only here.
 2. From the workstation, packages and born state:
-   `recipe/install --host root@BOX --manifest images/ID.json --debs DIR [--trial]`
+   `recipe/install --host root@BOX --box-token TOKEN --manifest images/ID.json --debs DIR [--trial]`
 3. **Do not boot it again.** From a live system, with the disk mounted:
    `sudo recipe/seal --root /mnt/target`
 4. `sudo recipe/image-check --root /mnt/target --manifest images/ID.json --site-names SITES.txt --deny-uuids UUIDS.txt --org-key ORG.pub`
@@ -37,8 +39,16 @@ root login. The box side installs everything in one apt run, sets the born state
 stops the services. It does not change the running network, reboot, arm the
 first boot or apply platform settings. **Do not reboot the box afterwards.**
 
-Without `--trial` it refuses a manifest with a gap, an unnamed kernel or apt
-snapshot, a package that is not released, or an uncommitted recipe.
+**It runs only on the box made for this build**: the installer left the token in
+`/etc/cuems-build-box`, and the box side refuses a box without it (a mistyped
+address would otherwise reach any fresh Debian 12).
+
+Without `--trial` it refuses a manifest with a gap, an id that is not
+`base-bookworm-<YYYYMMDD>.<n>`, an unnamed kernel or apt snapshot, a package
+that is not released or does not come from a directory called `rc1_packages`, a
+manifest that is not a committed file of this repository, and any change or
+untracked file under `recipe/` or `images/`. The `released` label is still
+written by hand: nothing checks it against a signed release index.
 
 After a first install, `sudo recipe/lock --root /mnt/target` prints the package
 list that goes into the manifest's `packages`.

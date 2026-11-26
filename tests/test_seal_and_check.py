@@ -693,7 +693,9 @@ def test_seal_removes_the_installs_way_in(image):
     image.write('root/.ssh/known_hosts', 'x\n')
     image.write('root/recipe/install.log', 'x\n')
     image.write('root/recipe/debs/a.deb', 'x\n')
+    image.write('etc/cuems-build-box', 'a1' * 16)
     seal.seal_tree(tree_mod.Tree(image.root))
     assert not image.exists('root/.ssh/authorized_keys') and not image.exists('root/.ssh/known_hosts')
     assert not [p for p in (image.root / 'root/recipe').rglob('*') if not p.is_dir()]
+    assert not image.exists('etc/cuems-build-box')
     assert image.exists('home/cuems-admin/.ssh/authorized_keys')

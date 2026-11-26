@@ -184,13 +184,7 @@
     }
   ],
   "debconf": [
-    "jackd2 jackd/tweak_rt_limits boolean true",
-    "tzdata tzdata/Areas select Europe",
-    "tzdata tzdata/Zones/Europe select Madrid",
-    "locales locales/default_environment_locale select en_US.UTF-8",
-    "locales locales/locales_to_be_generated multiselect en_US.UTF-8 UTF-8",
-    "keyboard-configuration keyboard-configuration/layoutcode string es",
-    "keyboard-configuration keyboard-configuration/modelcode string pc105"
+    "jackd2 jackd/tweak_rt_limits boolean true"
   ],
   "gaps": [
     {
@@ -223,7 +217,7 @@
     },
     {
       "id": "companion",
-      "what": "the Companion offline installer is not added yet (D22: pinned by sha256)"
+      "what": "the Companion offline installer is not added yet (D22: pinned by sha256); the manifest has no list of unpackaged inputs yet"
     },
     {
       "id": "power-bridge",

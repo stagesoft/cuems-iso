@@ -37,6 +37,7 @@ lock = load('lock_tool', 'recipe/lock')
 mf = install.manifest
 
 ORG_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleOrgKeyOnly org@example'
+TOKEN = 'a1' * 16
 
 
 def package(tmp_path, name, source='released', content=None):
@@ -48,7 +49,7 @@ def package(tmp_path, name, source='released', content=None):
 
 
 def manifest_for(tmp_path, **changes):
-    data = {'id': 'base-test', 'debian': ['openssh-server'], 'snapshot': '20260101T000000Z',
+    data = {'id': 'base-bookworm-20260101.1', 'debian': ['openssh-server'], 'snapshot': '20260101T000000Z',
             'kernel': 'linux-image-6.1.0-1-amd64', 'debconf': ['a b/c boolean true'], 'gaps': [],
             'generated': [], 'packages': {},
             'local': [package(tmp_path, n) for n in ('cuems-utils', 'cuems-common')]}
@@ -140,11 +141,20 @@ def test_nor_at_this_machine_by_its_name():
         install.check_target('root@myself', own_names={'myself'})
 
 
+@pytest.fixture
+def tmp_path(tmp_path):
+    """Released packages are the ones that come from a directory of that name."""
+    released = tmp_path / 'rc1_packages'
+    released.mkdir()
+    return released
+
+
 def plan(tmp_path, trial=False, **changes):
     data = manifest_for(tmp_path, **changes)
     path = tmp_path / 'm.json'
     path.write_text(json.dumps(data))
-    return install.plan('root@box.test', path, [tmp_path], trial=trial, commit='abc1234')
+    return install.plan('root@box.test', path, [tmp_path], trial=trial, commit='abc1234',
+                        token=TOKEN, check_repo=lambda path: None)
 
 
 def test_a_capture_install_with_gaps_is_refused_before_anything_is_copied(tmp_path):
@@ -154,10 +164,14 @@ def test_a_capture_install_with_gaps_is_refused_before_anything_is_copied(tmp_pa
 
 def test_the_commands_copy_then_run_once_on_one_connection(tmp_path):
     commands = plan(tmp_path)
-    assert [c[0] for c in commands] == ['ssh', 'scp', 'ssh']
+    assert [c[0] for c in commands] == ['ssh', 'scp', 'scp', 'ssh']
+    # The manifest travels under a fixed name: its own never reaches a shell.
+    assert commands[2][-1] == 'root@box.test:/root/recipe/manifest.json'
     run = commands[-1][-1]
     assert 'systemd-run' in run and '--wait' in run and '/root/recipe/on-box' in run
     assert 'cat /root/recipe/install.log' in run and '--trial' not in run
+    assert '--collect' in run and 'StandardOutput=truncate:' in run
+    assert 'StandardError=append:' in run and f'--box-token {TOKEN}' in run
     for command in commands:
         assert 'StrictHostKeyChecking=no' not in ' '.join(command)
 
@@ -173,8 +187,9 @@ def test_a_dry_run_runs_nothing(tmp_path, capsys, monkeypatch):
     # Reading the recipe's commit is the one thing it may run.
     monkeypatch.setattr(install, 'recipe_commit', lambda: 'abc1234')
     monkeypatch.setattr(install.subprocess, 'run', lambda *a, **k: pytest.fail('ran'))
+    monkeypatch.setattr(install, 'check_clean_recipe', lambda path: None)
     assert install.main(['--host', 'root@box.test', '--manifest', str(path), '--debs',
-                         str(tmp_path), '--dry-run']) == 0
+                         str(tmp_path), '--box-token', TOKEN, '--dry-run']) == 0
     assert 'systemd-run' in capsys.readouterr().out
 
 
@@ -187,6 +202,7 @@ class Box:
         self.installed = False
         self.fail = None
         self.write('etc/debian_version', '12.9\n')
+        self.write('etc/cuems-build-box', TOKEN + '\n')
         stage = self.root / 'root/recipe'
         (stage / 'debs').mkdir(parents=True)
         (stage / 'templates').mkdir()
@@ -233,8 +249,9 @@ def setup(tmp_path):
     return Box(tmp_path / 'box', data), data
 
 
-def go(box, data, trial=False):
-    onbox.install(box.root, data, trial=trial, commit='abc1234', run=box.run, today='2026-01-02')
+def go(box, data, trial=False, token=TOKEN):
+    onbox.install(box.root, data, trial=trial, commit='abc1234', token=token, run=box.run,
+                  today='2026-01-02')
 
 
 def test_it_installs_everything_in_one_apt_run_with_the_local_files(setup):
@@ -253,7 +270,7 @@ def test_the_image_release_is_there_before_the_packages(setup):
     go(box, data, trial=True)
     assert box.at_install['image-release']
     release = box.read('etc/cuems/image-release')
-    assert release == ('IMAGE_ID=base-test\nBUILD_DATE=2026-01-02\nRECIPE_COMMIT=abc1234\n'
+    assert release == ('IMAGE_ID=base-bookworm-20260101.1\nBUILD_DATE=2026-01-02\nRECIPE_COMMIT=abc1234\n'
                        'TRIAL=yes\n')
 
 
@@ -320,7 +337,8 @@ def test_a_failed_command_stops_there(setup):
 # --- the preseed -----------------------------------------------------------------------
 
 def render(**changes):
-    options = dict(org_key=ORG_KEY, root_size_mb=16000, snapshot=None, hostname='cuemsbuild')
+    options = dict(org_key=ORG_KEY, root_size_mb=16000, snapshot=None, hostname='cuemsbuild',
+                   token=TOKEN)
     options.update(changes)
     return preseed.render(**options)
 
@@ -389,3 +407,112 @@ def test_lock_prints_the_installed_packages_of_a_disk(tmp_path, capsys):
 
 def test_lock_refuses_a_tree_without_a_package_database(tmp_path):
     assert lock.main(['--root', str(tmp_path)]) == 2
+
+
+# --- found by review -----------------------------------------------------------------
+
+@pytest.mark.parametrize('prepare', [
+    lambda b: (b.root / 'etc/cuems-build-box').unlink(),
+    lambda b: b.write('etc/cuems-build-box', 'b2' * 16 + '\n')])
+def test_a_box_without_this_builds_mark_is_not_touched(setup, prepare):
+    """Any fresh Debian 12 would pass the other checks: a mistyped address."""
+    box, data = setup
+    prepare(box)
+    with pytest.raises(onbox.Refused, match='build box'):
+        go(box, data)
+    assert box.commands == [] and not box.exists('etc/cuems/image-release')
+
+
+@pytest.mark.parametrize('token', ['', 'short', 'x y' * 12, "a1';reboot;'" + 'a' * 30])
+def test_a_token_that_is_not_one_is_refused(tmp_path, token):
+    data = manifest_for(tmp_path)
+    path = tmp_path / 'm.json'
+    path.write_text(json.dumps(data))
+    with pytest.raises(install.Refused, match='token'):
+        install.plan('root@box.test', path, [tmp_path], trial=True, commit='abc', token=token)
+
+
+@pytest.mark.parametrize('host', ['0', '0.0.0.0', 'root@ip6-localhost', 'ip6-loopback'])
+def test_more_names_of_this_machine(host):
+    with pytest.raises(install.Refused):
+        install.check_target(host, own_names=set())
+
+
+def test_the_preseed_marks_the_box_with_the_token():
+    assert f'echo "{TOKEN}" > /etc/cuems-build-box' in render()
+    with pytest.raises(ValueError):
+        render(token='x; reboot')
+
+
+def test_the_command_makes_a_new_token_and_says_it(tmp_path, capsys):
+    key = tmp_path / 'org.pub'
+    key.write_text(ORG_KEY + '\n')
+    tokens = []
+    for _ in range(2):
+        assert preseed.main(['--org-key', str(key), '--root-size-mb', '16000']) == 0
+        out = capsys.readouterr()
+        tokens.append(re.search(r'--box-token ([0-9a-f]{32})', out.err).group(1))
+        assert tokens[-1] in out.out
+    assert tokens[0] != tokens[1]
+
+
+def test_initramfs_takes_every_drivers(setup):
+    box, data = setup
+    go(box, data)
+    assert box.read('etc/initramfs-tools/conf.d/cuems-modules') == 'MODULES=most\n'
+
+
+def test_a_released_package_must_come_from_the_released_directory(tmp_path):
+    data = manifest_for(tmp_path)
+    elsewhere = tmp_path.parent / 'rc1_packages-testing'
+    elsewhere.mkdir()
+    for entry in data['local']:
+        (tmp_path / entry['file']).rename(elsewhere / entry['file'])
+    path = tmp_path / 'm.json'
+    path.write_text(json.dumps(data))
+    with pytest.raises(install.Refused, match='rc1_packages'):
+        install.plan('root@box.test', path, [elsewhere], trial=False, commit='abc',
+                     token=TOKEN, check_repo=lambda p: None)
+    assert install.plan('root@box.test', path, [elsewhere], trial=True, commit='abc', token=TOKEN)
+
+
+@pytest.mark.parametrize('image_id', ['base-test', 'base-bookworm-2026.1', 'base-bookworm-20260101'])
+def test_an_image_to_capture_has_a_dated_id(tmp_path, image_id):
+    assert any('id' in r for r in mf.not_capturable(manifest_for(tmp_path, id=image_id)))
+
+
+def git(repo, *args):
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.email=t@x', '-c', 'user.name=t',
+                    '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    root = tmp_path.parent / 'repo'
+    for rel in ('recipe/on-box', 'images/m.json'):
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text('x')
+    git(root, 'init', '-q')
+    git(root, 'add', '.')
+    git(root, 'commit', '-qm', 'x')
+    return root
+
+
+def test_a_clean_recipe_and_its_own_manifest_pass(repo):
+    install.check_clean_recipe(repo / 'images/m.json', repo=repo)
+
+
+@pytest.mark.parametrize('dirty', [
+    lambda r: (r / 'recipe/templates-new.xml').write_text('x'),
+    lambda r: (r / 'images/m.json').write_text('changed')])
+def test_an_untracked_or_changed_input_stops_a_capture_install(repo, dirty):
+    dirty(repo)
+    with pytest.raises(install.Refused, match='commit'):
+        install.check_clean_recipe(repo / 'images/m.json', repo=repo)
+
+
+def test_a_manifest_from_outside_the_repository_stops_a_capture_install(repo, tmp_path):
+    other = tmp_path / 'm.json'
+    other.write_text('x')
+    with pytest.raises(install.Refused, match='repository'):
+        install.check_clean_recipe(other, repo=repo)
