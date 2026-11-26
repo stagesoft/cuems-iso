@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+/etc/cuems/settings.xml as a sealed image carries it: the template of cuems-utils
+0.1.0rc17 (templates/settings.xml) with the sentinel uuid. No released package
+ships this file. Keep it in step with the cuems-utils version of the manifest.
+-->
+<cms:CuemsSettings xmlns:cms="https://stagelab.coop/cuems/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+    <Settings>
+        <conf_path>/etc/cuems</conf_path>
+        <library_path>/opt/cuems_library</library_path>
+        <tmp_path>/tmp/cuems</tmp_path>
+        <database_name>project-manager.db</database_name>
+        <show_lock_file>show.lock</show_lock_file>
+        <editor_url>formitgo.local</editor_url>
+        <controller_url>controller.local</controller_url>
+        <templates_path>/usr/share/cuems</templates_path>
+        <controller_interfaces_template>interfaces.controller</controller_interfaces_template>
+        <node_interfaces_template>interfaces.node</node_interfaces_template>
+        <controller_lock_file>controller.lock</controller_lock_file>
+        <node>
+            <uuid>00000000-0000-0000-0000-000000000000</uuid>
+            <mac>REPLACE-WITH-NODE-MAC</mac>
+            <osc_dest_host>localhost</osc_dest_host>
+            <oscquery_ws_port>9190</oscquery_ws_port>
+            <oscquery_osc_port>9191</oscquery_osc_port>
+            <websocket_port>9092</websocket_port>
+            <load_timeout>15000</load_timeout>
+            <nodeconf_timeout>5000</nodeconf_timeout>
+            <discovery_timeout>15000</discovery_timeout>
+            <mtc_port>Midi Through Port-0</mtc_port>
+            <osc_in_port_base>7000</osc_in_port_base>
+            <nng_hub_port>9093</nng_hub_port>
+            <gradient_osc_port>7100</gradient_osc_port>
+            <videoplayer>
+                <path>/usr/bin/cuems-videocomposer</path>
+                <args></args>
+                <outputs>2</outputs>
+                <output_latency_ms>auto</output_latency_ms>
+            </videoplayer>
+            <audioplayer>
+                <path>/usr/bin/cuems-audioplayer</path>
+                <args>-w -1</args>
+                <audio_cards>1</audio_cards>
+                <output_latency_ms>auto</output_latency_ms>
+            </audioplayer>
+            <dmxplayer>
+                <path>/usr/bin/cuems-dmxplayer</path>
+                <args></args>
+                <universes>1</universes>
+                <output_latency_ms>35</output_latency_ms>
+            </dmxplayer>
+        </node>
+    </Settings>
+</cms:CuemsSettings>

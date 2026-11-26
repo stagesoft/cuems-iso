@@ -1,0 +1,22 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!--
+SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+/etc/cuems/network_map.xml as a sealed image carries it, in the shape the
+released cuems-utils accepts (cuems-common docs/first-boot.md).
+-->
+<cms:CuemsNetworkMap xmlns:cms="https://stagelab.coop/cuems/">
+    <node_list>
+        <node>
+            <uuid>00000000-0000-0000-0000-000000000000</uuid>
+            <mac>REPLACE-WITH-NODE-MAC</mac>
+            <name>REPLACE-WITH-NODE-MAC._cuems_nodeconf._tcp.local.</name>
+            <node_type>NodeType.master</node_type>
+            <ip>127.0.0.1</ip>
+            <adopted>True</adopted>
+            <online>True</online>
+        </node>
+    </node_list>
+</cms:CuemsNetworkMap>

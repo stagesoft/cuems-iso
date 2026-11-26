@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""image-check - the gate: may this sealed disk be captured?
+
+    sudo ./image-check --root /mnt/target --manifest images/ID.json \\
+        --site-names SITES.txt [--deny-uuids UUIDS.txt] [--org-key FILE]
+
+Reads a mounted, sealed disk and reports everything an image must not hold:
+identity, keys and secrets, accounts, client data, development leftovers, files
+no package or manifest accounts for, and a disk not ready for its first boot.
+It changes nothing and never prints a secret value.
+
+The list of site names and of uuids to refuse are given when it runs: they are
+not kept in this repository.
+
+Exit codes: 0 may be captured; 1 it may not; 2 usage, or asked to check the
+running system; 3 nothing wrong was found, but a check could not be made.
+"""
+
+import argparse
+import dataclasses
+import fnmatch
+import json
+import os
+import pathlib
+import re
+import stat
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.append(str(HERE / 'lib'))
+import imagetree  # noqa: E402
+
+SENTINEL = '00000000-0000-0000-0000-000000000000'
+UUID = re.compile(r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}')
+# Example identities that packages ship or have shipped.
+TEMPLATE_UUID_PREFIXES = ('a3811d78-', '0367f391-')
+PRIVATE_KEY = re.compile(r'^-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----', re.M)
+LOGIN_ACCOUNTS = ('root', 'cuems-admin')
+# The one account that is born with a password (the published default).
+PASSWORD_ACCOUNTS = ('cuems-admin',)
+NO_SHELL = ('nologin', 'false', 'sync')
+BRIDGE_CONF = 'etc/cuems/power-bridge.conf'
+BRIDGE_DEFAULT = 'usr/share/cuems/power-bridge.conf.default'
+HISTORIES = re.compile(r'^\.(bash|zsh|python|sqlite|mysql)_history$|^\.lesshst$|^\.viminfo$')
+COMPILERS = re.compile(r'^(?:[\w.+-]+-linux-gnu-)?(?:gcc|g\+\+|clang|clang\+\+|tcc)(?:-\d+)?$')
+# Where every file must be a package's or the manifest's.
+OWNED_TREES = ('etc/cuems', 'opt', 'usr/local', 'home', 'root')
+MERGED = ('bin', 'sbin', 'lib', 'lib32', 'lib64', 'libx32')
+TEXT_LIMIT = 2 * 1024 * 1024
+KEY_LIMIT = 64 * 1024
+
+
+@dataclasses.dataclass
+class Finding:
+    level: str      # FAIL, UNCHECKED or NOTE
+    kind: str
+    path: str
+    reason: str
+
+
+class Report(list):
+    def fail(self, kind, path, reason):
+        self.append(Finding('FAIL', kind, '/' + path, reason))
+
+    def unchecked(self, kind, reason):
+        self.append(Finding('UNCHECKED', kind, '-', reason))
+
+
+# --- what the package database says ----------------------------------------------
+
+def canonical(rel):
+    """dpkg may list /lib/x where the file is /usr/lib/x (merged /usr)."""
+    first = rel.split('/', 1)[0]
+    return 'usr/' + rel if first in MERGED else rel
+
+
+def owned_files(tree):
+    owned = set()
+    for name in tree.children('var/lib/dpkg/info'):
+        if name.endswith('.list'):
+            for line in (tree.read(f'var/lib/dpkg/info/{name}') or '').splitlines():
+                owned.add(canonical(line.strip().lstrip('/')))
+    return owned
+
+
+def package_states(tree):
+    packages = {}
+    for block in (tree.read('var/lib/dpkg/status') or '').split('\n\n'):
+        fields = dict(re.findall(r'^(Package|Status|Version): (.*)$', block, re.M))
+        if 'Package' in fields:
+            packages[fields['Package']] = (fields.get('Status', ''), fields.get('Version', ''))
+    return packages
+
+
+class Disk:
+    def __init__(self, tree, manifest):
+        self.tree = tree
+        self.manifest = manifest
+        self.owned = owned_files(tree)
+        self.generated = list(manifest.get('generated', []))
+        self.entries = list(tree.walk())
+        self.files = [(rel, info) for rel, info in self.entries if stat.S_ISREG(info.st_mode)]
+
+    def is_owned(self, rel):
+        return canonical(rel) in self.owned
+
+    def is_listed(self, rel):
+        return any(fnmatch.fnmatchcase(rel, pattern) for pattern in self.generated)
+
+    def under(self, *tops):
+        return [(rel, info) for rel, info in self.files
+                if any(rel == top or rel.startswith(top + '/') for top in tops)]
+
+
+def meaningful_lines(text):
+    return [line.strip() for line in (text or '').splitlines()
+            if line.strip() and not line.strip().startswith('#')]
+
+
+# --- the checks -------------------------------------------------------------------
+
+def check_identity(disk, report, deny_uuids):
+    tree = disk.tree
+    if tree.read('etc/machine-id') != '':
+        report.fail('identity', 'etc/machine-id', 'must exist and be empty (machine-id)')
+    if tree.exists('var/lib/dbus/machine-id') and tree.is_file('var/lib/dbus/machine-id'):
+        report.fail('identity', 'var/lib/dbus/machine-id',
+                    'a separate machine-id file, the same on every box')
+    if tree.exists('etc/cuems/default_mappings.xml'):
+        report.fail('identity', 'etc/cuems/default_mappings.xml',
+                    'default_mappings is written by the first boot')
+    if tree.exists('etc/avahi/services/cuems.service'):
+        report.fail('identity', 'etc/avahi/services/cuems.service', 'an Avahi record with an identity')
+    for name in tree.children('etc/ssh'):
+        if name.startswith('ssh_host_'):
+            report.fail('identity', f'etc/ssh/{name}', 'an SSH host key')
+    if (tree.read('etc/hostname') or '').strip() != 'localhost':
+        report.fail('identity', 'etc/hostname', 'the hostname must be localhost')
+    denied = {u.lower() for u in deny_uuids or []}
+    for rel, info in disk.under('etc'):
+        if info.st_size > TEXT_LIMIT:
+            continue
+        found = {u.lower() for u in UUID.findall(tree.read(rel) or '')}
+        if rel.startswith(('etc/cuems/', 'etc/avahi/')) and not rel.endswith('.xsd'):
+            if found - {SENTINEL}:
+                report.fail('identity', rel, 'holds a uuid that is not the sentinel')
+        if any(u.startswith(TEMPLATE_UUID_PREFIXES) for u in found):
+            report.fail('identity', rel, "holds a package template's example uuid")
+        if found & denied:
+            report.fail('identity', rel, 'holds a uuid from the list to refuse')
+    if deny_uuids is None:
+        report.append(Finding('NOTE', 'identity', '-', 'no list of uuids to refuse was given'))
+
+
+def check_keys(disk, report, org_key):
+    tree = disk.tree
+    always = ('etc/', 'home/', 'root/', 'opt/', 'var/lib/')
+    skip = ('var/lib/dpkg/', 'var/lib/apt/')
+    for rel, info in disk.files:
+        if rel.startswith(skip) or info.st_size > KEY_LIMIT:
+            continue
+        if not rel.startswith(always) and disk.is_owned(rel):
+            continue
+        if PRIVATE_KEY.search(tree.read(rel) or ''):
+            report.fail('secret', rel, 'holds a private key')
+    for rel, _ in disk.under('etc/ssl/private', 'etc/letsencrypt'):
+        report.fail('secret', rel, 'a file under ssl/private or letsencrypt')
+    for rel, _ in disk.files:
+        name = os.path.basename(rel)
+        if rel.startswith('etc/') and name.startswith('power-bridge.key'):
+            report.fail('secret', rel, 'a power-bridge.key')
+        if name == 'wifi-passphrase.env':
+            report.fail('secret', rel, 'a wifi-passphrase file')
+    allowed = org_key if org_key is not None else tree.read('etc/cuems/ssh/cuems-org.pub')
+    allowed = {' '.join(line.split()[:2]) for line in meaningful_lines(allowed)}
+    if not allowed:
+        report.unchecked('secret', 'the organisation public key is not known')
+    for rel, _ in disk.entries:
+        if os.path.basename(rel) in ('authorized_keys', 'authorized_keys2'):
+            if not tree.is_file(rel):
+                report.fail('secret', rel, 'authorized_keys is not a regular file')
+                continue
+            for line in meaningful_lines(tree.read(rel)):
+                if ' '.join(line.split()[:2]) not in allowed:
+                    report.fail('secret', rel, 'authorized_keys holds a key that is not the '
+                                               "organisation's")
+                    break
+    default = set(meaningful_lines(tree.read(BRIDGE_DEFAULT)))
+    for line in meaningful_lines(tree.read(BRIDGE_CONF)):
+        key, sep, value = line.partition('=')
+        key = key.strip()
+        if (sep and (key in ('shared_token', 'shelly_password') or key.startswith('projector.'))
+                and line not in default and value.split('#')[0].strip()):
+            report.fail('secret', BRIDGE_CONF, f'{key} is configured')
+
+
+def check_accounts(disk, report):
+    tree = disk.tree
+    for line in meaningful_lines(tree.read('etc/passwd')):
+        fields = line.split(':')
+        if len(fields) < 7:
+            report.fail('account', 'etc/passwd', 'a line that cannot be read')
+            continue
+        shell = os.path.basename(fields[6] or 'sh')
+        if shell not in NO_SHELL and fields[0] not in LOGIN_ACCOUNTS:
+            report.fail('account', 'etc/passwd', f'a login account that is not allowed: {fields[0]}')
+    shadow = tree.read('etc/shadow')
+    if shadow is None:
+        report.unchecked('account', '/etc/shadow cannot be read (run as root)')
+    for line in meaningful_lines(shadow):
+        name, _, rest = line.partition(':')
+        secret = rest.split(':')[0]
+        if name not in PASSWORD_ACCOUNTS and secret and secret[0] not in '!*':
+            report.fail('account', 'etc/shadow', f'{name} has a password')
+        if not secret:
+            report.fail('account', 'etc/shadow', f'{name} needs no password at all')
+    for rel, _ in disk.under('etc/sudoers', 'etc/sudoers.d'):
+        for line in meaningful_lines(tree.read(rel)):
+            if re.search(r'NOPASSWD:\s*ALL\b', line):
+                report.fail('account', rel, 'NOPASSWD: ALL')
+
+
+def check_client_data(disk, report, site_names):
+    for part in ('projects', 'media'):
+        for rel, _ in disk.under(f'opt/cuems_library/{part}'):
+            report.fail('client data', rel, f'the library holds {part}')
+            break
+    for rel, info in disk.under('var/log/journal'):
+        if info.st_size:
+            report.fail('client data', rel, 'a journal with entries')
+            break
+    for rel, info in disk.under('var/lib/dhcp', 'var/lib/NetworkManager'):
+        if info.st_size and 'lease' in os.path.basename(rel):
+            report.fail('client data', rel, 'a DHCP lease')
+    if site_names is None:
+        report.unchecked('client data', 'no list of site names was given (--site-names)')
+        return
+    words = [re.escape(name.strip()) for name in site_names if len(name.strip()) >= 4]
+    if not words:
+        report.unchecked('client data', 'the list of site names holds nothing usable')
+        return
+    pattern = re.compile(r'(?<![\w])(?:' + '|'.join(words) + r')(?![\w])', re.I)
+    for rel, info in disk.under('etc', 'opt/cuems_library'):
+        text = disk.tree.read(rel) if info.st_size <= TEXT_LIMIT else None
+        if pattern.search(rel) or (text and pattern.search(text)):
+            report.fail('client data', rel, 'holds a site name from the list')
+
+
+def check_development(disk, report):
+    tree = disk.tree
+    if tree.exists('home/stagelab'):
+        report.fail('development', 'home/stagelab', "a developer's home")
+    for rel, info in disk.entries:
+        name = os.path.basename(rel)
+        if name == '.git':
+            report.fail('development', rel, 'a .git directory or file')
+        if HISTORIES.match(name):
+            report.fail('development', rel, 'a shell or tool history')
+        if rel.startswith('usr/bin/') and COMPILERS.match(name):
+            report.fail('development', rel, 'a compiler')
+        if name.endswith('.pth') and stat.S_ISREG(info.st_mode):
+            for line in meaningful_lines(tree.read(rel)):
+                if line.startswith('/') and 'site-packages' not in line \
+                        and 'dist-packages' not in line:
+                    report.fail('development', rel, 'a path outside site-packages (editable install)')
+
+
+def check_ownership(disk, report):
+    for rel, info in disk.entries:
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not any(rel.startswith(top + '/') for top in OWNED_TREES):
+            continue
+        if rel == 'etc/cuems/ssh/cuems-org.pub' or disk.is_owned(rel) or disk.is_listed(rel):
+            continue
+        report.fail('ownership', rel, 'no package owns it and the manifest does not name it')
+    states = package_states(disk.tree)
+    if not states:
+        report.unchecked('ownership', 'the package database cannot be read')
+    wanted = disk.manifest.get('packages') or {}
+    if not wanted:
+        report.unchecked('ownership', 'the manifest lists no packages')
+    for name, (status, version) in sorted(states.items()):
+        last = status.split()[-1] if status else ''
+        if last not in ('installed', 'config-files', 'not-installed'):
+            report.fail('ownership', 'var/lib/dpkg/status', f'{name} is {last or "unknown"}')
+        if wanted and last == 'installed':
+            if name not in wanted:
+                report.fail('ownership', 'var/lib/dpkg/status',
+                            f'the package {name} is not in the manifest')
+            elif wanted[name] != version:
+                report.fail('ownership', 'var/lib/dpkg/status',
+                            f'{name} is {version}, the manifest says {wanted[name]}')
+    for name in sorted(set(wanted) - {n for n, (s, _) in states.items() if s.endswith(' installed')}):
+        report.fail('ownership', 'var/lib/dpkg/status', f'the package {name} is missing')
+
+
+def check_ready(disk, report):
+    """What the first boot needs, and the mark of a trial install."""
+    tree = disk.tree
+    release = tree.read('etc/cuems/image-release') or ''
+    if not re.search(r'^IMAGE_ID=\S+', release, re.M):
+        report.fail('ready', 'etc/cuems/image-release', 'no IMAGE_ID')
+    if re.search(r'^TRIAL=yes\b', release, re.M):
+        report.fail('ready', 'etc/cuems/image-release', 'a trial install: never captured')
+    if not tree.exists('var/lib/cuems/firstboot.armed'):
+        report.fail('ready', 'var/lib/cuems/firstboot.armed', 'the first boot is not armed')
+    for rel in ('var/lib/cuems/firstboot.state', 'var/lib/cuems/firstboot.json'):
+        if tree.exists(rel):
+            report.fail('ready', rel, 'left by a first boot: this disk was booted after sealing')
+    if tree.exists('boot/efi/cuems-seed.txt'):
+        report.fail('ready', 'boot/efi/cuems-seed.txt', 'a cuems-seed file: it belongs to one box')
+    for name in ('settings.xml', 'network_map.xml'):
+        text = tree.read(f'etc/cuems/{name}') or ''
+        if SENTINEL not in text or 'REPLACE-WITH-NODE-MAC' not in text:
+            report.fail('ready', f'etc/cuems/{name}', 'not the sealed template')
+    for line in meaningful_lines(tree.read('etc/fstab')):
+        words = line.split()
+        if len(words) > 1 and (words[1] == '/var' or words[1].startswith('/var/lib')):
+            report.fail('ready', 'etc/fstab', f'{words[1]} is a separate file system: the first '
+                                              'boot needs /var on the root one')
+
+
+def check_tree(tree, manifest, site_names=None, deny_uuids=None, org_key=None):
+    disk = Disk(tree, manifest)
+    report = Report()
+    check_identity(disk, report, deny_uuids)
+    check_keys(disk, report, org_key)
+    check_accounts(disk, report)
+    check_client_data(disk, report, site_names)
+    check_development(disk, report)
+    check_ownership(disk, report)
+    check_ready(disk, report)
+    return report
+
+
+def read_list(path):
+    if path is None:
+        return None
+    return meaningful_lines(pathlib.Path(path).read_text())
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='image-check',
+                                     description='May this sealed disk be captured?')
+    parser.add_argument('--root', required=True, help="where the disk's root is mounted")
+    parser.add_argument('--manifest', required=True, help="the image's manifest (JSON)")
+    parser.add_argument('--site-names', help='file with one site name per line')
+    parser.add_argument('--deny-uuids', help='file with uuids that must not appear')
+    parser.add_argument('--org-key', help="file with the organisation's public key "
+                                          '(default: the one in the image)')
+    args = parser.parse_args(argv)
+    if os.path.realpath(args.root) == '/':
+        print('image-check: that is the running system: give the mounted disk', file=sys.stderr)
+        return 2
+    try:
+        manifest = json.loads(pathlib.Path(args.manifest).read_text())
+        report = check_tree(
+            imagetree.Tree(args.root), manifest, site_names=read_list(args.site_names),
+            deny_uuids=read_list(args.deny_uuids),
+            org_key=pathlib.Path(args.org_key).read_text() if args.org_key else None)
+    except (OSError, ValueError) as e:
+        print(f'image-check: {e}', file=sys.stderr)
+        return 2
+    for finding in report:
+        print(f'{finding.level:<9} {finding.kind:<12} {finding.path}: {finding.reason}')
+    failed = sum(f.level == 'FAIL' for f in report)
+    unchecked = sum(f.level == 'UNCHECKED' for f in report)
+    if failed:
+        print(f'image-check: {failed} failures: this disk must not be captured')
+        return 1
+    if unchecked:
+        print(f'image-check: nothing wrong found, but {unchecked} checks could not be made')
+        return 3
+    print('image-check: this disk may be captured')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

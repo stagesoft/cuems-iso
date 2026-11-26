@@ -1,0 +1,517 @@
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""seal and image-check on a made-up installed tree.
+
+They prove what is removed, what is written and what is refused. They do not
+prove that a sealed disk boots: that is AC2 to AC7 on a box.
+Every name, address and key here is invented.
+"""
+
+import importlib.machinery
+import importlib.util
+import json
+import os
+import pathlib
+import xml.etree.ElementTree as ET
+
+import pytest
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+
+
+def load(name, rel):
+    loader = importlib.machinery.SourceFileLoader(name, str(REPO / rel))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+seal = load('seal', 'recipe/seal')
+check = load('image_check', 'recipe/image-check')
+tree_mod = seal.imagetree
+
+SENTINEL = '00000000-0000-0000-0000-000000000000'
+ORG_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleOrgKeyOnly org@example'
+# Built in pieces so that this file does not itself look like a leaked key.
+PRIVATE_KEY = '-----BEGIN OPENSSH ' + 'PRIVATE KEY-----\nabc\n-----END OPENSSH ' + 'PRIVATE KEY-----\n'
+BRIDGE_DEFAULT = 'shelly_password =                         # optional\nauto_play = false\n'
+PACKAGES = {'cuems-common': '1.0', 'base-files': '12'}
+
+
+class Image:
+    def __init__(self, root):
+        self.root = pathlib.Path(root)
+        self.owned = []
+
+    def write(self, rel, text='', owned=False, mode=None):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        if mode:
+            path.chmod(mode)
+        if owned:
+            self.owned.append('/' + rel)
+        return path
+
+    def link(self, rel, target):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+
+    def read(self, rel):
+        return (self.root / rel).read_text()
+
+    def exists(self, rel):
+        return os.path.lexists(self.root / rel)
+
+    def dpkg(self, extra_packages=()):
+        names = list(PACKAGES) + list(extra_packages)
+        status = ''.join(f'Package: {n}\nStatus: install ok installed\n'
+                         f'Version: {PACKAGES.get(n, "1")}\n\n' for n in names)
+        self.write('var/lib/dpkg/status', status)
+        self.write('var/lib/dpkg/info/cuems-common.list', '\n'.join(self.owned) + '\n')
+
+
+def installed(root):
+    """What the recipe leaves before the seal: it has keys, an identity and logs."""
+    i = Image(root)
+    i.write('etc/debian_version', '12.13\n')
+    i.write('etc/cuems/image-release', 'IMAGE_ID=base-test-1\nBUILD_DATE=2026-01-01\n')
+    i.write('etc/hostname', 'buildbox\n')
+    i.write('etc/hosts', '127.0.0.1\tlocalhost\n127.0.1.1\tbuildbox\n'
+                         '127.0.0.1\tcontroller.local\t# cuems-set-role\n')
+    i.write('etc/passwd', 'root:x:0:0::/root:/bin/bash\n'
+                          'sync:x:4:65534::/bin:/bin/sync\n'
+                          'cuems:x:994:994::/var/lib/cuems:/usr/sbin/nologin\n'
+                          'cuems-admin:x:1000:1000::/home/cuems-admin:/bin/bash\n')
+    i.write('etc/shadow', 'root:!:1::::::\nsync:*:1::::::\ncuems:!:1::::::\n'
+                          'cuems-admin:$y$j9T$publishedDefault:1::::::\n')
+    i.write('etc/sudoers.d/50-cuems-admin', 'cuems-admin ALL=(ALL) ALL\n', owned=True)
+    i.write('etc/fstab', 'UUID=a / ext4 defaults 0 1\nUUID=b /boot/efi vfat umask=0077 0 1\n')
+    i.write('etc/machine-id', '0123456789abcdef0123456789abcdef\n')
+    i.write('var/lib/dbus/machine-id', '0123456789abcdef0123456789abcdef\n')
+    for kind in ('rsa', 'ed25519'):
+        i.write(f'etc/ssh/ssh_host_{kind}_key', PRIVATE_KEY)
+        i.write(f'etc/ssh/ssh_host_{kind}_key.pub', 'pub\n')
+    i.write('etc/ssl/certs/apache-selfsigned.crt', 'cert\n')
+    i.write('etc/ssl/private/apache-selfsigned.key', PRIVATE_KEY)
+    i.write('etc/ssl/private/ssl-cert-snakeoil.key', PRIVATE_KEY)
+    i.write('etc/ssl/certs/ssl-cert-snakeoil.pem', 'cert\n')
+    i.write('etc/cuems/power-bridge.key', PRIVATE_KEY)
+    i.write('etc/cuems/power-bridge.key.pub', 'pub\n')
+    i.write('usr/share/cuems/power-bridge.conf.default', BRIDGE_DEFAULT, owned=True)
+    i.write('etc/cuems/power-bridge.conf', BRIDGE_DEFAULT)
+    i.write('etc/cuems/ssh/cuems-org.pub', ORG_KEY + '\n', owned=True)
+    i.write('home/cuems-admin/.ssh/authorized_keys', ORG_KEY + '\n')
+    i.write('home/cuems-admin/.bash_history', 'ssh somewhere\n')
+    i.write('root/.bash_history', 'passwd\n')
+    i.write('root/.bashrc', '# from base-files\n')
+    i.write('etc/cuems/settings.xml', '<s><uuid>11111111-2222-4333-8444-555555555555</uuid></s>\n')
+    i.write('etc/cuems/network_map.xml',
+            '<m><uuid>0367f391-ebf4-48b2-9f26-000000000001</uuid></m>\n', owned=True)
+    i.write('etc/cuems/default_mappings.xml', '<d/>\n')
+    i.write('etc/cuems/master.ip', '')
+    i.write('etc/cuems/master.lock', '')
+    i.write('etc/cuems/net-mode.conf', 'NET_MODE=auto\nAP_ARMED=no\n')
+    i.write('etc/avahi/services/cuems.service', '<x>uuid=11111111-2222-4333-8444-555555555555</x>\n')
+    for k in ('firstrun', 'master', 'slave'):
+        i.write(f'usr/share/cuems/cuems.service.{k}',
+                f'<s><txt-record>uuid={SENTINEL}</txt-record></s>\n', owned=True)
+    i.write('etc/network/interfaces', 'auto lo\niface lo inet loopback\n')
+    i.write('etc/network/interfaces.cuems-controller', 'x\n')
+    i.write('var/lib/cuems/.admin-bootstrapped', '')
+    i.write('var/lib/cuems/set-role.switched-off', 'cuems-power-bridge.service\n')
+    i.write('var/lib/dhcp/dhclient.bond0.leases', 'lease { fixed-address 10.9.8.7; }\n')
+    i.write('var/lib/systemd/random-seed', 'seed')
+    i.write('var/log/journal/0123/system.journal', 'journal')
+    i.write('var/log/syslog', 'lines\n')
+    i.write('var/log/apt/history.log', 'lines\n')
+    i.write('var/lib/apt/lists/deb.example_dists_x', 'index\n')
+    i.write('var/lib/apt/lists/lock', '')
+    (i.root / 'opt/cuems_library/projects').mkdir(parents=True)
+    (i.root / 'opt/cuems_library/media').mkdir(parents=True)
+    for need in ('cloud-guest-utils', 'gdisk'):
+        pass
+    i.dpkg()
+    return i
+
+
+MANIFEST = {
+    'generated': [
+        'etc/cuems/image-release', 'etc/cuems/settings.xml', 'etc/cuems/network_map.xml',
+        'etc/cuems/master.ip', 'etc/cuems/master.lock', 'etc/cuems/net-mode.conf',
+        'etc/cuems/power-bridge.conf', 'home/cuems-admin/.ssh/authorized_keys', 'root/.bashrc'],
+    'packages': PACKAGES,
+}
+
+
+def findings(image, **options):
+    options.setdefault('site_names', ['Villanueva'])
+    options.setdefault('deny_uuids', ['99999999-8888-4777-8666-555555555555'])
+    return check.check_tree(tree_mod.Tree(image.root), MANIFEST, **options)
+
+
+def failures(image, **options):
+    return [f'{f.kind}: {f.path}: {f.reason}' for f in findings(image, **options)
+            if f.level == 'FAIL']
+
+
+@pytest.fixture
+def image(tmp_path):
+    return installed(tmp_path / 'img')
+
+
+@pytest.fixture
+def sealed(image):
+    seal.seal_tree(tree_mod.Tree(image.root))
+    image.dpkg()
+    return image
+
+
+# --- seal ---------------------------------------------------------------------
+
+def test_seal_removes_every_secret_and_trace(sealed):
+    for rel in ('etc/ssh/ssh_host_rsa_key', 'etc/ssh/ssh_host_ed25519_key.pub',
+                'etc/ssl/certs/apache-selfsigned.crt', 'etc/ssl/private/apache-selfsigned.key',
+                'etc/ssl/private/ssl-cert-snakeoil.key', 'etc/cuems/power-bridge.key',
+                'etc/cuems/power-bridge.key.pub', 'home/cuems-admin/.bash_history',
+                'root/.bash_history', 'etc/cuems/default_mappings.xml',
+                'etc/avahi/services/cuems.service', 'etc/network/interfaces.cuems-controller',
+                'var/lib/cuems/set-role.switched-off', 'var/lib/dhcp/dhclient.bond0.leases',
+                'var/lib/systemd/random-seed', 'var/log/journal/0123', 'var/log/syslog',
+                'var/lib/apt/lists/deb.example_dists_x'):
+        assert not sealed.exists(rel), rel
+
+
+def test_seal_keeps_what_the_box_needs(sealed):
+    for rel in ('etc/cuems/master.ip', 'etc/cuems/master.lock', 'etc/cuems/net-mode.conf',
+                'etc/cuems/power-bridge.conf', 'var/lib/cuems/.admin-bootstrapped',
+                'home/cuems-admin/.ssh/authorized_keys', 'root/.bashrc',
+                'etc/network/interfaces', 'var/lib/apt/lists/lock'):
+        assert sealed.exists(rel), rel
+    assert (sealed.root / 'var/log/journal').is_dir()
+    assert (sealed.root / 'opt/cuems_library/projects').is_dir()
+
+
+def test_seal_leaves_what_the_first_boot_expects(sealed):
+    assert sealed.read('etc/machine-id') == ''
+    assert os.readlink(sealed.root / 'var/lib/dbus/machine-id') == '/etc/machine-id'
+    assert sealed.read('etc/hostname') == 'localhost\n'
+    hosts = sealed.read('etc/hosts')
+    assert '127.0.1.1\tlocalhost' in hosts and 'buildbox' not in hosts
+    assert 'controller.local' in hosts
+    settings = sealed.read('etc/cuems/settings.xml')
+    assert f'<uuid>{SENTINEL}</uuid>' in settings and '<mac>REPLACE-WITH-NODE-MAC</mac>' in settings
+    netmap = ET.fromstring(sealed.read('etc/cuems/network_map.xml').encode())
+    node = netmap.find('node_list/node')
+    assert node.findtext('uuid') == SENTINEL and node.findtext('ip') == '127.0.0.1'
+    assert sealed.exists('var/lib/cuems/firstboot.armed')
+    assert not sealed.exists('var/lib/cuems/firstboot.state')
+
+
+def test_the_arming_file_is_made_last(image, monkeypatch):
+    """A seal that fails half way must not leave a disk that looks ready."""
+    def broken(*args, **kwargs):
+        raise OSError('disk full')
+    monkeypatch.setattr(seal, 'write_documents', broken)
+    with pytest.raises(OSError):
+        seal.seal_tree(tree_mod.Tree(image.root))
+    assert not image.exists('var/lib/cuems/firstboot.armed')
+
+
+def test_seal_twice_is_the_same(sealed):
+    before = {str(p.relative_to(sealed.root)): p.read_bytes()
+              for p in sealed.root.rglob('*') if p.is_file() and not p.is_symlink()}
+    seal.seal_tree(tree_mod.Tree(sealed.root))
+    after = {str(p.relative_to(sealed.root)): p.read_bytes()
+             for p in sealed.root.rglob('*') if p.is_file() and not p.is_symlink()}
+    assert before == after
+
+
+def test_seal_refuses_a_tree_with_projects(image):
+    image.write('opt/cuems_library/projects/show/script.xml', 'x')
+    with pytest.raises(seal.Refused, match='projects'):
+        seal.seal_tree(tree_mod.Tree(image.root))
+    assert image.exists('etc/ssh/ssh_host_rsa_key')
+
+
+@pytest.mark.parametrize('rel', ['etc/debian_version', 'etc/cuems/image-release'])
+def test_seal_refuses_what_the_recipe_did_not_make(image, rel):
+    (image.root / rel).unlink()
+    with pytest.raises(seal.Refused):
+        seal.seal_tree(tree_mod.Tree(image.root))
+    assert image.exists('etc/ssh/ssh_host_rsa_key')
+
+
+def test_the_command_refuses_the_running_system(capsys):
+    assert seal.main(['--root', '/']) == 2
+    assert 'running system' in capsys.readouterr().err
+
+
+def test_the_command_refuses_a_folder_on_the_same_disk_as_the_running_system(image, capsys):
+    """A disk to be sealed is mounted: it is another file system."""
+    assert seal.main(['--root', str(image.root)]) == 2
+    assert 'same file system' in capsys.readouterr().err
+    assert image.exists('etc/ssh/ssh_host_rsa_key')
+
+
+# --- nothing outside the tree is ever touched --------------------------------------
+
+@pytest.fixture
+def outside(tmp_path):
+    out = tmp_path / 'outside'
+    out.mkdir()
+    (out / 'keep').write_text('mine')
+    (out / 'ssh_host_x_key').write_text('mine')
+    (out / 'syslog').write_text('mine')
+    return out
+
+
+def intact(outside):
+    return sorted(p.name for p in outside.iterdir()) == ['keep', 'ssh_host_x_key', 'syslog'] and all(
+        p.read_text() == 'mine' for p in outside.iterdir())
+
+
+@pytest.mark.parametrize('rel', ['etc/ssh', 'var/log', 'var/lib/apt/lists', 'home/cuems-admin',
+                                 'etc/cuems', 'var/lib/dhcp', 'etc/ssl/private'])
+def test_a_directory_that_links_outside_is_not_followed(image, outside, rel):
+    import shutil
+    shutil.rmtree(image.root / rel)
+    image.link(rel, outside)
+    try:
+        seal.seal_tree(tree_mod.Tree(image.root))
+    except (seal.Refused, tree_mod.Escapes):
+        pass
+    assert intact(outside)
+
+
+@pytest.mark.parametrize('rel', ['etc/hostname', 'etc/cuems/settings.xml', 'etc/machine-id',
+                                 'etc/hosts'])
+def test_a_file_that_links_outside_is_replaced_not_written_through(image, outside, rel):
+    (image.root / rel).unlink()
+    image.link(rel, outside / 'keep')
+    try:
+        seal.seal_tree(tree_mod.Tree(image.root))
+    except (seal.Refused, tree_mod.Escapes):
+        pass
+    assert intact(outside)
+
+
+def test_an_absolute_link_inside_the_image_means_the_image(image):
+    """/var/run -> /run in an image is the image's /run, never the host's."""
+    tree = tree_mod.Tree(image.root)
+    image.write('run/x', '1')
+    image.link('var/run', '/run')
+    with pytest.raises(tree_mod.Escapes):
+        tree.path('var/run/x')
+
+
+# --- image-check ------------------------------------------------------------------
+
+def test_a_sealed_tree_passes(sealed):
+    assert failures(sealed) == []
+
+
+def test_the_unsealed_install_does_not(image):
+    found = failures(image)
+    assert len(found) > 10
+
+
+PLANTS = {
+    # class: (what is planted, a word the finding must carry)
+    'a machine id': (lambda i: i.write('etc/machine-id', 'abc\n'), 'machine-id'),
+    'a separate dbus machine id': (
+        lambda i: ((i.root / 'var/lib/dbus/machine-id').unlink(),
+                   i.write('var/lib/dbus/machine-id', 'abc\n')), 'machine-id'),
+    'a mappings file': (lambda i: i.write('etc/cuems/default_mappings.xml', '<d/>'), 'default_mappings'),
+    'a host key': (lambda i: i.write('etc/ssh/ssh_host_ecdsa_key', 'k'), 'ssh_host_ecdsa_key'),
+    'a real uuid in etc/cuems': (
+        lambda i: i.write('etc/cuems/settings.xml',
+                          '<uuid>12345678-1234-4123-8123-123456789abc</uuid>'), 'uuid'),
+    'a template uuid elsewhere in etc': (
+        lambda i: i.write('etc/other.conf', 'id=a3811d78-0000-0000-0000-000000000000\n'), 'other.conf'),
+    'a denied uuid': (
+        lambda i: i.write('etc/x.conf', '99999999-8888-4777-8666-555555555555'), 'x.conf'),
+    'a host name': (lambda i: i.write('etc/hostname', 'sala-01\n'), 'hostname'),
+    'a private key in etc': (lambda i: i.write('etc/thing.pem', PRIVATE_KEY), 'thing.pem'),
+    'a private key in var/lib': (lambda i: i.write('var/lib/app/k', PRIVATE_KEY), 'var/lib/app/k'),
+    'an unowned private key in usr': (lambda i: i.write('usr/share/app/id', PRIVATE_KEY), 'usr/share/app/id'),
+    'a lets-encrypt directory with a file': (
+        lambda i: i.write('etc/letsencrypt/live/x/cert.pem', 'c'), 'letsencrypt'),
+    'a file under ssl/private': (lambda i: i.write('etc/ssl/private/other.key', 'k'), 'ssl/private'),
+    'a bridge key': (lambda i: i.write('etc/cuems/power-bridge.key', 'k'), 'power-bridge.key'),
+    'a wifi passphrase': (lambda i: i.write('etc/cuems/wifi-passphrase.env', 'P=x'), 'wifi-passphrase'),
+    'another authorized key': (
+        lambda i: i.write('home/cuems-admin/.ssh/authorized_keys',
+                          ORG_KEY + '\nssh-rsa AAAA someone@x\n'), 'authorized_keys'),
+    'a configured bridge secret': (
+        lambda i: i.write('etc/cuems/power-bridge.conf', 'shelly_password = hunter2\n'), 'shelly_password'),
+    'a bridge token': (
+        lambda i: i.write('etc/cuems/power-bridge.conf', BRIDGE_DEFAULT + 'shared_token=abc\n'), 'shared_token'),
+    'a projector line': (
+        lambda i: i.write('etc/cuems/power-bridge.conf', BRIDGE_DEFAULT + 'projector.a = 1,2\n'), 'projector'),
+    'another login account': (
+        lambda i: i.write('etc/passwd', i.read('etc/passwd') + 'dev:x:1001:1001::/home/dev:/bin/bash\n'), 'dev'),
+    'nopasswd all': (
+        lambda i: i.write('etc/sudoers.d/x', 'dev ALL=(ALL) NOPASSWD: ALL\n'), 'NOPASSWD'),
+    'a root password': (
+        lambda i: i.write('etc/shadow', i.read('etc/shadow').replace('root:!:', 'root:$y$abc:')), 'root'),
+    'a password on a service account': (
+        lambda i: i.write('etc/shadow', i.read('etc/shadow').replace('cuems:!:', 'cuems:$y$abc:')), 'cuems'),
+    'a project': (lambda i: i.write('opt/cuems_library/projects/p/x', '1'), 'projects'),
+    'media': (lambda i: i.write('opt/cuems_library/media/clip.mov', '1'), 'media'),
+    'a journal': (lambda i: i.write('var/log/journal/9/system.journal', 'j'), 'journal'),
+    'a lease': (lambda i: i.write('var/lib/dhcp/dhclient.leases', 'lease {}'), 'lease'),
+    'a site name in etc': (lambda i: i.write('etc/motd', 'Welcome to VILLANUEVA\n'), 'site name'),
+    'a developer home': (lambda i: i.write('home/stagelab/x', '1'), 'home/stagelab'),
+    'a git checkout': (lambda i: (i.root / 'opt/app/.git').mkdir(parents=True), '.git'),
+    'a development path hook': (
+        lambda i: i.write('usr/lib/cuems/lib/python3.11/site-packages/x.pth', '/home/dev/src\n'), 'x.pth'),
+    'a shell history': (lambda i: i.write('root/.python_history', 'x'), 'history'),
+    'a compiler': (lambda i: i.write('usr/bin/gcc-12', 'elf', owned=True), 'compiler'),
+    'an unowned program in usr/local': (lambda i: i.write('usr/local/bin/tool', 'x'), 'usr/local/bin/tool'),
+    'an unowned file in etc/cuems': (lambda i: i.write('etc/cuems/hand.conf', 'x'), 'hand.conf'),
+    'an unowned file in opt': (lambda i: i.write('opt/thing/bin', 'x'), 'opt/thing/bin'),
+    'a trial mark': (
+        lambda i: i.write('etc/cuems/image-release', 'IMAGE_ID=x\nTRIAL=yes\n'), 'trial'),
+    'a missing arming file': (
+        lambda i: (i.root / 'var/lib/cuems/firstboot.armed').unlink(), 'firstboot.armed'),
+    'a first-boot state left behind': (
+        lambda i: i.write('var/lib/cuems/firstboot.state', '{}'), 'firstboot.state'),
+    'a seed left on the efi partition': (
+        lambda i: i.write('boot/efi/cuems-seed.txt', 'x'), 'cuems-seed'),
+    'a separate var': (
+        lambda i: i.write('etc/fstab', i.read('etc/fstab') + 'UUID=c /var ext4 defaults 0 2\n'), '/var'),
+}
+
+
+@pytest.mark.parametrize('name', sorted(PLANTS))
+def test_each_class_of_the_deny_list_is_reported(sealed, name):
+    plant, word = PLANTS[name]
+    plant(sealed)
+    if name == 'a compiler':
+        sealed.dpkg()
+    found = failures(sealed)
+    assert any(word.lower() in line.lower() for line in found), (name, found)
+
+
+def test_an_extra_package_is_reported(sealed):
+    sealed.dpkg(extra_packages=['nmap'])
+    assert any('nmap' in line for line in failures(sealed))
+
+
+def test_a_half_installed_package_is_reported(sealed):
+    status = sealed.read('var/lib/dpkg/status')
+    sealed.write('var/lib/dpkg/status',
+                 status + 'Package: broken\nStatus: install ok half-configured\nVersion: 1\n\n')
+    assert any('broken' in line for line in failures(sealed))
+
+
+def test_a_packaged_test_key_under_usr_is_not_a_hit(sealed):
+    sealed.write('usr/share/lib/testkey', PRIVATE_KEY, owned=True)
+    sealed.dpkg()
+    assert failures(sealed) == []
+
+
+def test_ownership_sees_through_merged_usr(sealed):
+    """dpkg lists /lib/...; the file is under /usr/lib/..."""
+    sealed.write('usr/lib/app/key', PRIVATE_KEY)
+    sealed.owned.append('/lib/app/key')
+    sealed.link('lib', 'usr/lib')
+    sealed.dpkg()
+    assert failures(sealed) == []
+
+
+def test_findings_never_print_a_secret(sealed):
+    sealed.write('etc/cuems/power-bridge.conf', 'shelly_password = hunter2\n')
+    sealed.write('etc/key.pem', PRIVATE_KEY)
+    text = ' '.join(failures(sealed))
+    assert 'hunter2' not in text and 'abc\n' not in text
+
+
+def test_a_link_out_of_the_tree_is_not_read(sealed, outside):
+    (outside / 'keep').write_text(PRIVATE_KEY)
+    sealed.link('etc/linked', outside / 'keep')
+    assert not any('etc/linked' in line and 'private key' in line for line in failures(sealed))
+
+
+def test_without_site_names_the_check_is_incomplete(sealed):
+    levels = {f.level for f in findings(sealed, site_names=None)}
+    assert 'UNCHECKED' in levels
+
+
+def test_exit_codes(sealed, tmp_path, capsys):
+    manifest = tmp_path / 'm.json'
+    manifest.write_text(json.dumps(MANIFEST))
+    sites = tmp_path / 'sites'
+    sites.write_text('Villanueva\n')
+    run = lambda *extra: check.main(['--root', str(sealed.root), '--manifest', str(manifest), *extra])
+    assert run('--site-names', str(sites)) == 0
+    assert run() == 3
+    sealed.write('etc/hostname', 'x\n')
+    assert run('--site-names', str(sites)) == 1
+    assert check.main(['--root', '/', '--manifest', str(manifest)]) == 2
+
+
+# --- the templates -------------------------------------------------------------------
+
+def test_the_templates_carry_only_the_placeholders():
+    for name in ('settings.xml', 'network_map.xml'):
+        text = (REPO / 'recipe/templates' / name).read_text()
+        ET.fromstring(text.encode())
+        uuids = {u for u in check.UUID.findall(text)}
+        assert uuids == {SENTINEL}
+        assert 'REPLACE-WITH-NODE-MAC' in text and 'REPLACE-WITH-NODE-UUID' not in text
+
+
+# The tree's own guard, one operation at a time: seal's first checks must not be
+# the only thing between a link and the host.
+@pytest.mark.parametrize('operation', [
+    lambda t: t.remove('way/out/keep'), lambda t: t.write('way/out/keep', 'x'),
+    lambda t: t.symlink('way/out/keep', '/x'), lambda t: t.path('way/out/keep'),
+    lambda t: t.lstat('way/out/keep'), lambda t: list(t.walk('way/out/sub')),
+    lambda t: t.empty_directory('way/out/sub'),
+])
+def test_no_operation_goes_through_a_linked_directory(tmp_path, outside, operation):
+    (outside / 'sub').mkdir()
+    root = tmp_path / 'tree'
+    (root / 'way').mkdir(parents=True)
+    (root / 'way/out').symlink_to(outside)
+    with pytest.raises(tree_mod.Escapes):
+        operation(tree_mod.Tree(root))
+    assert (outside / 'keep').read_text() == 'mine'
+
+
+@pytest.mark.parametrize('rel', ['../keep', '/etc/passwd', 'a/../../keep', ''])
+def test_a_path_that_is_not_inside_is_refused(tmp_path, rel):
+    with pytest.raises(tree_mod.Escapes):
+        tree_mod.Tree(tmp_path).path(rel)
+
+
+def test_reading_and_asking_never_follow_a_link(tmp_path, outside):
+    root = tmp_path / 'tree'
+    root.mkdir()
+    (root / 'f').symlink_to(outside / 'keep')
+    (root / 'd').symlink_to(outside)
+    tree = tree_mod.Tree(root)
+    assert tree.read('f') is None and not tree.is_file('f') and not tree.is_dir('d')
+    assert tree.children('d') == [] and sorted(e for e, _ in tree.walk()) == ['d', 'f']
+    tree.empty_directory('d')
+    tree.remove('f')
+    assert intact(outside)
+
+
+def test_a_parent_directory_that_links_outside_stops_the_seal(image, outside):
+    """var/lib itself, one level above the directories the seal names."""
+    import shutil
+    (outside / 'cuems').mkdir()
+    (outside / 'cuems/firstboot.state').write_text('mine')
+    shutil.rmtree(image.root / 'var/lib')
+    image.link('var/lib', outside)
+    with pytest.raises((seal.Refused, tree_mod.Escapes)):
+        seal.seal_tree(tree_mod.Tree(image.root))
+    assert (outside / 'cuems/firstboot.state').read_text() == 'mine'
+    assert image.exists('etc/ssh/ssh_host_rsa_key')

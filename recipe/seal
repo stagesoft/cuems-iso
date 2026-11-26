@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""seal - take everything one box must not share out of an installed disk.
+
+    sudo ./seal --root /mnt/target
+
+Run from a live system, on the mounted disk of an install made by the recipe,
+which is then captured WITHOUT BEING BOOTED. It removes keys, certificates,
+identity, logs and histories, writes the identity documents with placeholders,
+and arms the first boot (cuems-common docs/first-boot.md). It never works on the
+running system. Afterwards run image-check, which is the gate.
+
+Exit codes: 0 sealed; 2 refused, nothing was changed; 1 failed half way (the
+disk is not armed: seal it again, or reinstall).
+"""
+
+import argparse
+import os
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+sys.dont_write_bytecode = True
+sys.path.append(str(HERE / 'lib'))
+import imagetree  # noqa: E402
+
+TEMPLATES = HERE / 'templates'
+ARMED = 'var/lib/cuems/firstboot.armed'
+
+# Files that must not be shared: (directory, how a name is recognised).
+REMOVE = [
+    ('etc/ssh', lambda n: n.startswith('ssh_host_')),
+    # Every private key under ssl/private: the web server's, Debian's snakeoil.
+    ('etc/ssl/private', lambda n: True),
+    ('etc/ssl/certs', lambda n: n in ('apache-selfsigned.crt', 'ssl-cert-snakeoil.pem')),
+    ('etc/cuems', lambda n: n in ('power-bridge.key', 'power-bridge.key.pub',
+                                  'default_mappings.xml', 'wifi-passphrase.env')),
+    ('etc/avahi/services', lambda n: n == 'cuems.service'),
+    ('etc/network', lambda n: n.startswith('interfaces.cuems-') or n.endswith('.dpkg-old')),
+    ('var/lib/cuems', lambda n: n in ('firstboot.armed', 'firstboot.state', 'firstboot.json',
+                                      'set-role.switched-off', 'platform.pending')),
+    ('var/lib/dhcp', lambda n: n.endswith('.leases') or n.endswith('.leases~')),
+    ('var/lib/systemd', lambda n: n == 'random-seed'),
+    ('boot/efi', lambda n: n == 'cuems-seed.txt'),
+]
+HISTORIES = ('.bash_history', '.zsh_history', '.python_history', '.lesshst', '.viminfo',
+             '.wget-hsts', '.sqlite_history')
+# Emptied; the directory stays.
+EMPTY = [('var/log', ()), ('var/lib/apt/lists', ('lock', 'partial', 'auxfiles')),
+         ('var/cache/apt/archives', ('lock', 'partial')), ('var/tmp', ()), ('tmp', ())]
+# Directories inside var/log that services expect to find.
+LOG_DIRECTORIES = ('journal', 'apt', 'apache2', 'private')
+
+
+class Refused(Exception):
+    pass
+
+
+def check_tree_is_ours(tree):
+    """Everything that can say no is asked before the first change."""
+    if not tree.is_file('etc/debian_version'):
+        raise Refused('this is not a Debian system')
+    if not tree.is_file('etc/cuems/image-release'):
+        raise Refused('/etc/cuems/image-release is missing: the recipe did not make this disk')
+    for part in ('projects', 'media'):
+        if tree.children(f'opt/cuems_library/{part}'):
+            raise Refused(f'the library holds {part}: this is a box in use, not a fresh install')
+    # A link where a directory is expected would stop the seal half way.
+    for directory in [d for d, _ in REMOVE] + [d for d, _ in EMPTY] + ['var/lib/dbus', 'home',
+                                                                      'root']:
+        try:
+            info = tree.lstat(directory)
+        except imagetree.Escapes as e:
+            raise Refused(str(e)) from None
+        if info is not None and not tree.is_dir(directory):
+            raise Refused(f'/{directory} is not a directory')
+    for name in tree.children('home'):
+        if not tree.is_dir(f'home/{name}'):
+            raise Refused(f'/home/{name} is not a directory')
+
+
+def remove_secrets(tree):
+    for directory, matches in REMOVE:
+        for name in tree.children(directory):
+            if matches(name):
+                tree.remove(f'{directory}/{name}')
+
+
+def remove_histories(tree):
+    homes = ['root'] + [f'home/{name}' for name in tree.children('home')]
+    for home in homes:
+        for name in HISTORIES:
+            if tree.exists(f'{home}/{name}'):
+                tree.remove(f'{home}/{name}')
+
+
+def empty_directories(tree):
+    for directory, keep in EMPTY:
+        if directory == 'var/log':
+            # Kept directories are emptied too; the rest go.
+            for name in tree.children(directory):
+                rel = f'{directory}/{name}'
+                if tree.is_dir(rel):
+                    tree.empty_directory(rel)
+                    if name not in LOG_DIRECTORIES:
+                        os.rmdir(tree.path(rel))
+                else:
+                    tree.remove(rel)
+        elif tree.is_dir(directory):
+            tree.empty_directory(directory, keep)
+
+
+def clear_identity(tree):
+    # Empty, not absent: systemd then makes a new one and treats nothing as a
+    # first installation. A separate dbus copy would be the same on every box.
+    tree.write('etc/machine-id', '', 0o444)
+    tree.symlink('var/lib/dbus/machine-id', '/etc/machine-id')
+    tree.write('etc/hostname', 'localhost\n')
+    lines = []
+    for line in (tree.read('etc/hosts') or '127.0.0.1\tlocalhost\n').splitlines():
+        words = line.split('#')[0].split()
+        lines.append('127.0.1.1\tlocalhost' if words[:1] == ['127.0.1.1'] else line)
+    tree.write('etc/hosts', '\n'.join(lines) + '\n')
+
+
+def write_documents(tree):
+    for name in ('settings.xml', 'network_map.xml'):
+        tree.write(f'etc/cuems/{name}', (TEMPLATES / name).read_text())
+
+
+def seal_tree(tree):
+    check_tree_is_ours(tree)
+    # Disarmed first, armed last: a seal that stops half way leaves a disk that
+    # does not look ready.
+    if tree.exists(ARMED):
+        tree.remove(ARMED)
+    remove_secrets(tree)
+    remove_histories(tree)
+    empty_directories(tree)
+    clear_identity(tree)
+    write_documents(tree)
+    tree.write(ARMED, '')
+
+
+def refuse_running_system(root):
+    real = os.path.realpath(root)
+    if real == '/':
+        raise Refused('that is the running system. Seal a mounted disk from a live system')
+    if os.stat(real).st_dev == os.stat('/').st_dev:
+        raise Refused(f'{real} is on the same file system as the running system. The disk to '
+                      'seal must be mounted there')
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='seal',
+                                     description='Seal an installed disk before its capture.')
+    parser.add_argument('--root', required=True, help="where the disk's root is mounted")
+    args = parser.parse_args(argv)
+    try:
+        refuse_running_system(args.root)
+        seal_tree(imagetree.Tree(args.root))
+    except Refused as e:
+        print(f'seal: REFUSED, nothing changed: {e}', file=sys.stderr)
+        return 2
+    except (OSError, imagetree.Escapes) as e:
+        print(f'seal: FAILED half way, the disk is not armed: {e}', file=sys.stderr)
+        return 1
+    print('sealed. Do not boot this disk: run image-check, then capture it.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
