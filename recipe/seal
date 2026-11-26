@@ -46,13 +46,14 @@ REMOVE = [
     ('var/lib/systemd', lambda n: n == 'random-seed'),
     ('boot/efi', lambda n: n == 'cuems-seed.txt'),
 ]
-HISTORIES = ('.bash_history', '.zsh_history', '.python_history', '.lesshst', '.viminfo',
-             '.wget-hsts', '.sqlite_history')
 # Emptied; the directory stays.
-EMPTY = [('var/log', ()), ('var/lib/apt/lists', ('lock', 'partial', 'auxfiles')),
+EMPTY = [('var/lib/apt/lists', ('lock', 'partial', 'auxfiles')),
          ('var/cache/apt/archives', ('lock', 'partial')), ('var/tmp', ()), ('tmp', ())]
-# Directories inside var/log that services expect to find.
-LOG_DIRECTORIES = ('journal', 'apt', 'apache2', 'private')
+# Under var/log every file goes and every directory stays (packages made them,
+# with their owners, and their services expect them), except the journal's one
+# directory per machine.
+LOGS = 'var/log'
+JOURNAL = 'var/log/journal'
 
 
 class Refused(Exception):
@@ -61,15 +62,27 @@ class Refused(Exception):
 
 def check_tree_is_ours(tree):
     """Everything that can say no is asked before the first change."""
+    mounted = tree.mounted_inside()
+    if mounted:
+        raise Refused(f'something is mounted inside the disk, and it is not part of it: '
+                      f'{", ".join(mounted)}. Unmount it first')
     if not tree.is_file('etc/debian_version'):
         raise Refused('this is not a Debian system')
     if not tree.is_file('etc/cuems/image-release'):
         raise Refused('/etc/cuems/image-release is missing: the recipe did not make this disk')
+    if not tree.is_dir(f'{imagetree.EFI}/EFI'):
+        raise Refused(f'/{imagetree.EFI} has no EFI directory: mount the EFI partition of the '
+                      'disk there')
+    status, version = tree.packages().get('cuems-utils', ('', ''))
+    if not status.endswith(' installed') or version != imagetree.TEMPLATE_UTILS:
+        raise Refused(f'the settings template is that of cuems-utils {imagetree.TEMPLATE_UTILS}, '
+                      f'the disk has "{version or "none"}": update recipe/templates first')
     for part in ('projects', 'media'):
         if tree.children(f'opt/cuems_library/{part}'):
             raise Refused(f'the library holds {part}: this is a box in use, not a fresh install')
     # A link where a directory is expected would stop the seal half way.
-    for directory in [d for d, _ in REMOVE] + [d for d, _ in EMPTY] + ['var/lib/dbus', 'home',
+    for directory in [d for d, _ in REMOVE] + [d for d, _ in EMPTY] + [LOGS, JOURNAL,
+                                                                      'var/lib/dbus', 'home',
                                                                       'root']:
         try:
             info = tree.lstat(directory)
@@ -89,28 +102,35 @@ def remove_secrets(tree):
                 tree.remove(f'{directory}/{name}')
 
 
+def account_homes(tree):
+    homes = {'root'} | {f'home/{name}' for name in tree.children('home')}
+    for line in (tree.read('etc/passwd') or '').splitlines():
+        fields = line.split(':')
+        if len(fields) > 5 and fields[5].strip('/'):
+            homes.add(fields[5].strip('/'))
+    return sorted(homes)
+
+
 def remove_histories(tree):
-    homes = ['root'] + [f'home/{name}' for name in tree.children('home')]
-    for home in homes:
-        for name in HISTORIES:
-            if tree.exists(f'{home}/{name}'):
+    for home in account_homes(tree):
+        try:
+            names = tree.children(home)
+        except imagetree.Escapes:
+            continue    # a home such as /bin, reached through a link: nothing to do
+        for name in names:
+            if imagetree.HISTORY.match(name) and not tree.is_dir(f'{home}/{name}'):
                 tree.remove(f'{home}/{name}')
 
 
 def empty_directories(tree):
     for directory, keep in EMPTY:
-        if directory == 'var/log':
-            # Kept directories are emptied too; the rest go.
-            for name in tree.children(directory):
-                rel = f'{directory}/{name}'
-                if tree.is_dir(rel):
-                    tree.empty_directory(rel)
-                    if name not in LOG_DIRECTORIES:
-                        os.rmdir(tree.path(rel))
-                else:
-                    tree.remove(rel)
-        elif tree.is_dir(directory):
+        if tree.is_dir(directory):
             tree.empty_directory(directory, keep)
+    for entry, _ in list(tree.walk(LOGS)):
+        if tree.exists(entry) and not tree.is_dir(entry):
+            tree.remove(entry)
+    if tree.is_dir(JOURNAL):
+        tree.empty_directory(JOURNAL)
 
 
 def clear_identity(tree):

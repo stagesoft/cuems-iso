@@ -21,7 +21,7 @@ is not written yet. Nothing here has run on a box.
 2. Run the install script: packages and born state. *(not written yet)*
 3. **Do not boot it again.** From a live system, with the disk mounted:
    `sudo recipe/seal --root /mnt/target`
-4. `sudo recipe/image-check --root /mnt/target --manifest images/ID.json --site-names SITES.txt`
+4. `sudo recipe/image-check --root /mnt/target --manifest images/ID.json --site-names SITES.txt --deny-uuids UUIDS.txt --org-key ORG.pub`
 5. Capture with Clonezilla only if the check says the disk may be captured.
 
 ## `seal`
@@ -33,10 +33,13 @@ placeholders from `recipe/templates/`, sets the host name to `localhost`, and
 **creates the file that arms the first boot, last**.
 
 It refuses (exit 2, nothing changed) the running system, a folder on the same
-file system as the running system, a disk the recipe did not make, a library
-with projects or media, and a symbolic link where it expects a directory. No
-path it touches goes through a symbolic link (`recipe/lib/imagetree.py`), so
-nothing outside the disk can be reached.
+file system as the running system, **anything mounted inside the disk** other
+than its EFI partition (a bind of `/proc` or `/tmp` left from a chroot is not
+the disk), an EFI partition not mounted at `boot/efi`, a disk the recipe did not
+make, another `cuems-utils` than the settings template's, a library with
+projects or media, and a symbolic link where it expects a directory. No path it
+touches goes through a symbolic link (`recipe/lib/imagetree.py`). Under
+`var/log` the files go and the directories stay.
 
 ## `image-check`
 
@@ -49,16 +52,19 @@ install; and a disk that is not ready for its first boot.
 Exit codes: `0` may be captured, `1` may not, `2` usage (or it was pointed at the
 running system), `3` nothing wrong found but a check could not be made.
 
-**This repository is public.** The names of sites (`--site-names`) and any uuid
-that must not appear (`--deny-uuids`) are given when it runs, and are never
-committed here.
+**This repository is public.** The names of sites (`--site-names`), any uuid
+that must not appear (`--deny-uuids`) and the organisation's public key
+(`--org-key`, taken from outside the disk, which cannot vouch for itself) are
+given when it runs. Without any of them the answer is "incomplete" (exit 3); an
+empty uuid file says there are none.
 
 The manifest is a JSON file with:
 
 - `packages`: `{"name": "version", …}`, every installed package;
-- `generated`: paths (shell patterns) under `/etc/cuems`, `/opt`, `/usr/local`,
-  `/home` and `/root` that no package owns and that the install makes on
-  purpose.
+- `generated`: `[{"path": …, "writer": …}]`, the files under `/etc/cuems`,
+  `/opt`, `/usr/local`, `/home` and `/root` that no package owns and that the
+  install makes on purpose. `path` is relative; `*` matches within one name and
+  never reaches into a deeper directory.
 
 ## Not verified
 

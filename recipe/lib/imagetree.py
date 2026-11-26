@@ -11,20 +11,75 @@ host. So every path goes through here:
 
 - no directory on the way may be a symbolic link;
 - a link at the end of a path is only ever removed or replaced, never followed.
+
+A link is not the only way out: a file system mounted inside the disk (a bind of
+/proc or /tmp left over from a chroot) is not the disk either. Both tools refuse
+to go on while anything but the EFI partition is mounted inside.
 """
 
 import os
 import pathlib
+import re
 import stat
+
+# The one file system that belongs to the disk and is mounted inside it.
+EFI = 'boot/efi'
+# The cuems-utils release whose settings template the recipe carries.
+TEMPLATE_UTILS = '0.1.0rc17'
+HISTORY = re.compile(r'^\.(bash|zsh|python|sqlite|mysql|psql|node_repl)_history$'
+                     r'|^\.lesshst$|^\.viminfo$|^\.wget-hsts$')
 
 
 class Escapes(Exception):
     """A path goes through a symbolic link: following it could leave the tree."""
 
 
+def mount_points(mountinfo):
+    """The mount points of /proc/self/mountinfo, with its octal escapes undone."""
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if len(fields) > 4:
+            yield re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), fields[4])
+
+
 class Tree:
-    def __init__(self, root):
+    def __init__(self, root, mountinfo=None):
         self.root = pathlib.Path(os.path.realpath(root))
+        self.mountinfo = mountinfo
+
+    def mounted_inside(self):
+        """What is mounted below the root, the EFI partition aside."""
+        text = self.mountinfo
+        if text is None:
+            # Not knowing is not the same as nothing: let the error through.
+            with open('/proc/self/mountinfo') as f:
+                text = f.read()
+        prefix = str(self.root).rstrip('/') + '/'
+        inside = {point[len(prefix):] for point in mount_points(text) if point.startswith(prefix)}
+        return sorted(inside - {EFI})
+
+    def chunks(self, rel, size, overlap):
+        """The text of a regular file in pieces that share their edges."""
+        if not self.is_file(rel):
+            return
+        tail = b''
+        with open(self.path(rel), 'rb') as f:
+            while True:
+                data = f.read(size)
+                if not data:
+                    return
+                block = tail + data
+                yield block.decode(errors='replace')
+                tail = block[-overlap:]
+
+    def packages(self):
+        """name -> (status, version), from the package database of the disk."""
+        found = {}
+        for block in (self.read('var/lib/dpkg/status') or '').split('\n\n'):
+            fields = dict(re.findall(r'^(Package|Status|Version): (.*)$', block, re.M))
+            if 'Package' in fields:
+                found[fields['Package']] = (fields.get('Status', ''), fields.get('Version', ''))
+        return found
 
     def path(self, rel):
         """The host path of rel. Its parent directories must be real ones."""
@@ -112,8 +167,11 @@ class Tree:
         top = self.root if not rel else self.path(rel)
         if rel and not self.is_dir(rel):
             return
+        device = os.lstat(self.root).st_dev
         for folder, dirs, files in os.walk(top, followlinks=False):
             base = pathlib.Path(folder).relative_to(self.root)
+            if os.lstat(folder).st_dev != device and not (base.as_posix() + '/').startswith(EFI + '/'):
+                raise Escapes(f'{base} is another file system: it is not part of the disk')
             for name in sorted(dirs) + sorted(files):
                 entry = (base / name).as_posix()
                 try:

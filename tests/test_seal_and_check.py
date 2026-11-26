@@ -38,7 +38,9 @@ ORG_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleOrgKeyOnly org@example'
 # Built in pieces so that this file does not itself look like a leaked key.
 PRIVATE_KEY = '-----BEGIN OPENSSH ' + 'PRIVATE KEY-----\nabc\n-----END OPENSSH ' + 'PRIVATE KEY-----\n'
 BRIDGE_DEFAULT = 'shelly_password =                         # optional\nauto_play = false\n'
-PACKAGES = {'cuems-common': '1.0', 'base-files': '12'}
+PACKAGES = {'cuems-common': '1.0', 'base-files': '12', 'cuems-utils': '0.1.0rc17',
+            'cloud-guest-utils': '0.33', 'gdisk': '1.0', 'isc-dhcp-client': '4.4',
+            'openssh-server': '9.2'}
 
 
 class Image:
@@ -133,17 +135,16 @@ def installed(root):
     i.write('var/lib/apt/lists/lock', '')
     (i.root / 'opt/cuems_library/projects').mkdir(parents=True)
     (i.root / 'opt/cuems_library/media').mkdir(parents=True)
-    for need in ('cloud-guest-utils', 'gdisk'):
-        pass
+    (i.root / 'boot/efi/EFI/BOOT').mkdir(parents=True)
     i.dpkg()
     return i
 
 
 MANIFEST = {
-    'generated': [
+    'generated': [{'path': path, 'writer': 'test'} for path in (
         'etc/cuems/image-release', 'etc/cuems/settings.xml', 'etc/cuems/network_map.xml',
         'etc/cuems/master.ip', 'etc/cuems/master.lock', 'etc/cuems/net-mode.conf',
-        'etc/cuems/power-bridge.conf', 'home/cuems-admin/.ssh/authorized_keys', 'root/.bashrc'],
+        'etc/cuems/power-bridge.conf', 'home/cuems-admin/.ssh/authorized_keys', 'root/.bashrc')],
     'packages': PACKAGES,
 }
 
@@ -151,6 +152,7 @@ MANIFEST = {
 def findings(image, **options):
     options.setdefault('site_names', ['Villanueva'])
     options.setdefault('deny_uuids', ['99999999-8888-4777-8666-555555555555'])
+    options.setdefault('org_key', ORG_KEY + '\n')
     return check.check_tree(tree_mod.Tree(image.root), MANIFEST, **options)
 
 
@@ -448,11 +450,17 @@ def test_exit_codes(sealed, tmp_path, capsys):
     manifest.write_text(json.dumps(MANIFEST))
     sites = tmp_path / 'sites'
     sites.write_text('Villanueva\n')
+    key, uuids = tmp_path / 'org.pub', tmp_path / 'uuids'
+    key.write_text(ORG_KEY + '\n')
+    uuids.write_text('# none\n')
     run = lambda *extra: check.main(['--root', str(sealed.root), '--manifest', str(manifest), *extra])
-    assert run('--site-names', str(sites)) == 0
+    full = ('--site-names', str(sites), '--org-key', str(key), '--deny-uuids', str(uuids))
+    assert run(*full) == 0
     assert run() == 3
     sealed.write('etc/hostname', 'x\n')
-    assert run('--site-names', str(sites)) == 1
+    assert run(*full) == 1
+    manifest.write_text(json.dumps({'generated': ['opt/*'], 'packages': PACKAGES}))
+    assert run(*full) == 2
     assert check.main(['--root', '/', '--manifest', str(manifest)]) == 2
 
 
@@ -515,3 +523,165 @@ def test_a_parent_directory_that_links_outside_stops_the_seal(image, outside):
         seal.seal_tree(tree_mod.Tree(image.root))
     assert (outside / 'cuems/firstboot.state').read_text() == 'mine'
     assert image.exists('etc/ssh/ssh_host_rsa_key')
+
+
+# --- found by review: things mounted inside the disk -------------------------------
+
+def mountinfo(*points):
+    return ''.join(f'{n} 1 0:{n} / {p} rw - x x rw\n' for n, p in enumerate(points, 30))
+
+
+@pytest.mark.parametrize('below', ['proc', 'tmp', 'var/tmp', 'dev/pts', 'home/x', 'with\\040space'])
+def test_seal_refuses_a_disk_with_anything_mounted_inside(image, below):
+    """A bind of /tmp or /proc left over from a chroot is not the disk."""
+    root = os.path.realpath(image.root)
+    tree = tree_mod.Tree(image.root, mountinfo=mountinfo('/', root, f'{root}/{below}'))
+    with pytest.raises(seal.Refused, match='mounted'):
+        seal.seal_tree(tree)
+    assert image.exists('etc/ssh/ssh_host_rsa_key')
+
+
+def test_the_efi_partition_may_be_mounted(image):
+    root = os.path.realpath(image.root)
+    seal.seal_tree(tree_mod.Tree(image.root, mountinfo=mountinfo(root, f'{root}/boot/efi')))
+
+
+def test_a_mount_beside_the_disk_is_not_inside_it(image):
+    root = os.path.realpath(image.root)
+    seal.seal_tree(tree_mod.Tree(image.root, mountinfo=mountinfo('/proc', root + '-other/proc')))
+
+
+def test_image_check_does_not_read_a_disk_with_mounts_inside(sealed):
+    root = os.path.realpath(sealed.root)
+    tree = tree_mod.Tree(sealed.root, mountinfo=mountinfo(f'{root}/proc'))
+    report = check.check_tree(tree, MANIFEST, site_names=['x1234'], deny_uuids=[], org_key=ORG_KEY)
+    assert [f.level for f in report] == ['FAIL'] and 'mounted' in report[0].reason
+
+
+def test_without_the_efi_partition_neither_tool_goes_on(image, sealed_copy=None):
+    import shutil
+    shutil.rmtree(image.root / 'boot/efi/EFI')
+    with pytest.raises(seal.Refused, match='EFI'):
+        seal.seal_tree(tree_mod.Tree(image.root))
+    assert any('EFI' in line for line in failures(image))
+
+
+# --- found by review: rules that let things through ------------------------------------
+
+REVIEW_PLANTS = {
+    'an indented key in yaml': (lambda i: i.write('etc/app.yaml', 'key: |\n  ' + PRIVATE_KEY), 'app.yaml'),
+    'a key inside json': (lambda i: i.write('var/lib/app/c.json', json.dumps({'k': PRIVATE_KEY})), 'c.json'),
+    'a pgp secret key': (
+        lambda i: i.write('etc/gpg.asc', '-----BEGIN PGP ' + 'PRIVATE KEY BLOCK-----\n'), 'gpg.asc'),
+    'a key far into a big file': (
+        lambda i: i.write('var/lib/app/big', 'x' * 3_000_000 + '\n' + PRIVATE_KEY), 'big'),
+    'a key across a read boundary': (
+        lambda i: i.write('var/lib/app/edge', 'x' * (check.CHUNK - 10) + PRIVATE_KEY), 'edge'),
+    'a site name far into a big file': (
+        lambda i: i.write('etc/big.conf', 'x ' * 1_500_000 + 'Villanueva\n'), 'site name'),
+    'a template uuid far into a big file': (
+        lambda i: i.write('etc/big2.conf', 'x' * 3_000_000 + ' a3811d78-0000-0000-0000-000000000000'),
+        'example uuid'),
+    'a locked root password': (
+        lambda i: i.write('etc/shadow', i.read('etc/shadow').replace('root:!:', 'root:!$y$abc:')), 'root'),
+    'a real uuid in an avahi template': (
+        lambda i: i.write('usr/share/cuems/cuems.service.master',
+                          'uuid=12345678-1234-4123-8123-123456789abc'), 'cuems.service.master'),
+    'nopasswd with another tag': (
+        lambda i: i.write('etc/sudoers.d/y', 'dev ALL=(ALL) NOPASSWD:SETENV: ALL\n'), 'NOPASSWD'),
+    'nopasswd over two lines': (
+        lambda i: i.write('etc/sudoers.d/z', 'dev ALL=(ALL) NOPASSWD: \\\n    ALL\n'), 'NOPASSWD'),
+    'a pep 660 editable install': (
+        lambda i: i.write('usr/lib/p/site-packages/__editable___x_finder.pth',
+                          'import __editable___x_finder; __editable___x_finder.install()\n'), 'editable'),
+    'a relative path hook': (
+        lambda i: i.write('usr/lib/p/site-packages/dev.pth', '../../../home/x/src\n'), 'dev.pth'),
+}
+
+
+@pytest.mark.parametrize('name', sorted(REVIEW_PLANTS))
+def test_what_the_review_found_is_reported(sealed, name):
+    plant, word = REVIEW_PLANTS[name]
+    plant(sealed)
+    found = failures(sealed)
+    assert any(word.lower() in line.lower() for line in found), (name, found)
+
+
+@pytest.mark.parametrize('option, kind', [('deny_uuids', 'identity'), ('org_key', 'secret'),
+                                          ('site_names', 'client data')])
+def test_every_list_not_given_leaves_the_check_incomplete(sealed, option, kind):
+    report = findings(sealed, **{option: None})
+    assert any(f.level == 'UNCHECKED' and f.kind == kind for f in report)
+
+
+def test_the_key_on_the_disk_cannot_vouch_for_itself(sealed):
+    dev = 'ssh-ed25519 AAAAdevelopersOwnKey dev@x'
+    sealed.write('etc/cuems/ssh/cuems-org.pub', ORG_KEY + '\n' + dev + '\n')
+    sealed.write('home/cuems-admin/.ssh/authorized_keys', dev + '\n')
+    assert any('authorized_keys' in line for line in failures(sealed))
+
+
+def test_a_short_site_name_is_not_dropped_in_silence(sealed):
+    report = findings(sealed, site_names=['Villanueva', 'Ab'])
+    assert any(f.level == 'UNCHECKED' and 'short' in f.reason for f in report)
+
+
+@pytest.mark.parametrize('entry', [
+    'opt/*', {'path': 'opt/*'}, {'writer': 'x'}, {'path': '/opt/x', 'writer': 'x'}])
+def test_a_manifest_in_another_shape_is_refused(sealed, entry):
+    with pytest.raises(ValueError):
+        check.check_tree(tree_mod.Tree(sealed.root), {'generated': [entry], 'packages': PACKAGES})
+
+
+def test_a_star_in_the_manifest_does_not_cross_directories(sealed):
+    manifest = {'generated': MANIFEST['generated'] + [{'path': 'opt/*', 'writer': 'x'}],
+                'packages': PACKAGES}
+    sealed.write('opt/one', 'x')
+    sealed.write('opt/deep/er/two', 'x')
+    report = check.check_tree(tree_mod.Tree(sealed.root), manifest, site_names=['Villanueva'],
+                              deny_uuids=[], org_key=ORG_KEY)
+    paths = [f.path for f in report if f.kind == 'ownership']
+    assert paths == ['/opt/deep/er/two']
+
+
+@pytest.mark.parametrize('package', ['cloud-guest-utils', 'gdisk', 'isc-dhcp-client', 'openssh-server'])
+def test_a_disk_without_what_the_first_boot_needs_fails(sealed, package):
+    sealed.write('var/lib/dpkg/status', sealed.read('var/lib/dpkg/status').replace(
+        f'Package: {package}\n', f'Package: x-{package}\n'))
+    assert any(package in line and 'first boot' in line for line in failures(sealed))
+
+
+def test_another_cuems_utils_than_the_templates_is_refused_by_both(image):
+    image.write('var/lib/dpkg/status', image.read('var/lib/dpkg/status').replace(
+        'Version: 0.1.0rc17', 'Version: 0.2.0'))
+    with pytest.raises(seal.Refused, match='cuems-utils'):
+        seal.seal_tree(tree_mod.Tree(image.root))
+    assert any('cuems-utils' in line and 'template' in line for line in failures(image))
+
+
+def test_a_link_where_a_check_expects_a_directory_is_reported_not_a_crash(sealed, outside):
+    import shutil
+    shutil.rmtree(sealed.root / 'var/lib/dbus')
+    sealed.link('var/lib/dbus', outside)
+    assert any('symbolic link' in line for line in failures(sealed))
+
+
+# --- found by review: seal must not take away what services need -----------------------
+
+def test_log_directories_stay_and_their_files_go(image):
+    image.write('var/log/chrony/measurements.log', 'x')
+    image.write('var/log/exim4/mainlog', 'x')
+    seal.seal_tree(tree_mod.Tree(image.root))
+    for name in ('chrony', 'exim4', 'apt', 'journal'):
+        assert (image.root / 'var/log' / name).is_dir(), name
+    assert not [p for p in (image.root / 'var/log').rglob('*') if not p.is_dir()]
+    assert list((image.root / 'var/log/journal').iterdir()) == []
+
+
+def test_histories_go_from_every_account_home(image):
+    image.write('etc/passwd', image.read('etc/passwd'))
+    image.write('var/lib/cuems/.python_history', 'x')
+    image.write('var/lib/cuems/.mysql_history', 'x')
+    seal.seal_tree(tree_mod.Tree(image.root))
+    assert not image.exists('var/lib/cuems/.python_history')
+    assert not image.exists('var/lib/cuems/.mysql_history')
