@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""make-seal-stick - add "CUEMS: sellar" to a Clonezilla live stick.
+
+    recipe/make-seal-stick --stick /media/…/STICK --manifest images/ID.json
+                           --lists DIR
+
+It copies the recipe's tools onto the stick (cuems/) and adds ONE menu entry to
+its UEFI menu, under the normal one, which stays the default. Nothing else of
+the stick is changed, and nothing is formatted. Running it again brings the
+tools up to date. The original menu is kept as boot/grub/grub.cfg.cuems-orig.
+
+--lists is a directory with what recipe/image-check takes from outside:
+sites.txt, uuids.txt and org.pub. The first two are PRIVATE (a fleet's sites and
+box ids): they go to the stick, never into this public repository. The stick
+also receives the logs of the disks it seals, which may hold secrets: keep it.
+
+Booting the entry runs recipe/live/seal-box (UEFI mode only).
+Exit codes: 0 done; 2 refused, nothing changed.
+"""
+
+import argparse
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+MENU = 'boot/grub/grub.cfg'
+BEGIN, END = '# BEGIN CUEMS\n', '# END CUEMS\n'
+ENTRY_TITLE = 'CUEMS: sellar el disco instalado'
+LIVE_PROGRAM = '/run/live/medium/cuems/recipe/live/seal-box'
+# What seal-box and the tools it runs need.
+TOOLS = ('seal', 'image-check', 'lock', 'lib', 'templates', 'live')
+LISTS = ('sites.txt', 'uuids.txt', 'org.pub')
+
+
+class Refused(Exception):
+    pass
+
+
+def default_entry(menu):
+    """(the whole text, the end) of the stick's own default entry."""
+    found = re.search(r'^menuentry [^\n]*--id live-default \{\n.*?^\}\n', menu, re.M | re.S)
+    if not found:
+        raise Refused('this is not the boot menu of a Clonezilla live stick (no live-default)')
+    return found.group(0), found.end()
+
+
+def with_entry(menu):
+    """The menu with our entry after the default one, made from it, so that it
+    boots this Clonezilla version as the default does."""
+    menu = re.sub(re.escape(BEGIN) + '.*?' + re.escape(END), '', menu, flags=re.S)
+    stock, end = default_entry(menu)
+    entry = re.sub(r'^menuentry [^\n]*\{', f'menuentry "{ENTRY_TITLE}" --id cuems-seal {{',
+                   stock, count=1)
+    changes = ((r'\blocales=\S*', 'locales=en_US.UTF-8'),
+               (r'\bkeyboard-layouts=\S*', 'keyboard-layouts=es'),
+               (r'\bocs_live_run="[^"]*"', f'ocs_live_run="python3 -B {LIVE_PROGRAM}"'),
+               (r'\bocs_live_batch="[^"]*"', 'ocs_live_batch="no"'))
+    for pattern, value in changes:
+        entry, count = re.subn(pattern, value, entry)
+        if count != 1:
+            raise Refused(f'the default entry has no single "{pattern}": a Clonezilla version '
+                          'this tool does not know')
+    return menu[:end] + BEGIN + entry + END + menu[end:]
+
+
+def check_inputs(stick, manifest, lists):
+    if not (stick / 'Clonezilla-Live-Version').is_file() or not (stick / MENU).is_file() \
+            or not (stick / 'live/filesystem.squashfs').is_file():
+        raise Refused(f'{stick} is not a Clonezilla live stick')
+    json.loads(manifest.read_text())
+    for name in LISTS:
+        if not (lists / name).is_file() or not (lists / name).read_text().strip():
+            raise Refused(f'{lists / name} is missing or empty')
+
+
+def make(stick, manifest, lists, commit):
+    stick, manifest, lists = pathlib.Path(stick), pathlib.Path(manifest), pathlib.Path(lists)
+    check_inputs(stick, manifest, lists)
+    menu = (stick / MENU).read_text()
+    new_menu = with_entry(menu)          # refused before anything is written
+
+    target = stick / 'cuems'
+    recipe = target / 'recipe'
+    if recipe.exists():
+        shutil.rmtree(recipe)
+    recipe.mkdir(parents=True)
+    for name in TOOLS:
+        source = HERE / name
+        if source.is_dir():
+            shutil.copytree(source, recipe / name,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+        else:
+            shutil.copyfile(source, recipe / name)
+    (target / 'check').mkdir(exist_ok=True)
+    for name in LISTS:
+        shutil.copyfile(lists / name, target / 'check' / name)
+    shutil.copyfile(manifest, target / 'manifest.json')
+    (target / 'VERSION').write_text(commit + '\n')
+
+    original = stick / f'{MENU}.cuems-orig'
+    if not original.exists():
+        original.write_text(menu)
+    part = stick / f'{MENU}.cuems-new'
+    part.write_text(new_menu)
+    os.replace(part, stick / MENU)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='make-seal-stick', description=__doc__.split('\n')[0])
+    parser.add_argument('--stick', required=True, help='where the Clonezilla stick is mounted')
+    parser.add_argument('--manifest', required=True)
+    parser.add_argument('--lists', required=True, help='directory with sites.txt, uuids.txt, org.pub')
+    args = parser.parse_args(argv)
+    done = subprocess.run(['git', '-C', str(HERE), 'describe', '--always', '--dirty'],
+                          capture_output=True, text=True)
+    try:
+        make(args.stick, args.manifest, args.lists, done.stdout.strip() or 'unknown')
+    except (Refused, ValueError) as e:
+        print(f'make-seal-stick: REFUSED: {e}', file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f'make-seal-stick: FAILED: {e}', file=sys.stderr)
+        return 1
+    os.sync()
+    print(f'"{ENTRY_TITLE}" added to {args.stick}. Unmount the stick before taking it out.')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

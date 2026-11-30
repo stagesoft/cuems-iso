@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""seal-box - seal the installed disk of the box this live stick was booted on.
+
+Started by the "CUEMS: sellar" entry that recipe/make-seal-stick adds to a
+Clonezilla live stick: no network, no SSH, nothing to type but the confirmation.
+It finds the one disk the recipe installed, asks, then: saves the disk's logs to
+the stick, lists the packages, runs recipe/seal and recipe/image-check, and
+leaves the disk unmounted. What it did is on the stick, in cuems/reports/.
+
+The messages are in Spanish: they are read at the box by who builds it.
+"""
+
+import datetime
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+CONFIRM = 'SELLAR'
+# Sealed, but image-check did not say the disk may be captured.
+NOT_PASSED = 3
+EFI_TYPE = 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b'
+
+
+class Stop(Exception):
+    """Nothing, or nothing more, is done; the message says why."""
+
+
+class Box:
+    """The machine: commands, the person, and where things are."""
+
+    def __init__(self, stick, target='/mnt/target', run=subprocess.run, ask=input, say=print,
+                 now=None):
+        self.stick, self.target = pathlib.Path(stick), pathlib.Path(target)
+        self.run, self.ask, self.say = run, ask, say
+        self.now = now or datetime.datetime.now()
+
+    def must(self, argv, what):
+        done = self.run(argv, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise Stop(f'{what}: {(done.stderr or done.stdout or "").strip()[-600:]}')
+        return done.stdout or ''
+
+
+def block_devices(box):
+    listing = box.must(['lsblk', '-J', '-o', 'NAME,PATH,TYPE,FSTYPE,PARTTYPE,RM,TRAN,SIZE,MODEL'],
+                       'no se pueden leer los discos')
+    return json.loads(listing)['blockdevices']
+
+
+def look_inside(box, partition):
+    """The recipe's mark on this file system, read without writing to it."""
+    probe = box.target.parent / 'probe'
+    probe.mkdir(parents=True, exist_ok=True)
+    if box.run(['mount', '-o', 'ro,noload', partition, str(probe)],
+               capture_output=True, text=True).returncode != 0:
+        return None
+    try:
+        mark = probe / 'etc/cuems/image-release'
+        if not mark.is_file() or mark.is_symlink():
+            return None
+        return {'release': mark.read_text(errors='replace'),
+                'sealed': (probe / 'var/lib/cuems/firstboot.armed').exists()}
+    finally:
+        box.must(['umount', str(probe)], 'no se puede desmontar tras mirar')
+
+
+def find_installed(box):
+    """Exactly one disk made by the recipe, never one on USB: a disk in an enclosure
+    or a dock often says it is not removable."""
+    found = []
+    for disk in block_devices(box):
+        if disk['type'] != 'disk' or disk.get('rm') in (True, '1') or disk.get('tran') == 'usb':
+            continue
+        parts = disk.get('children') or []
+        esps = [p for p in parts if (p.get('parttype') or '').lower() == EFI_TYPE]
+        for part in parts:
+            if part.get('fstype') != 'ext4':
+                continue
+            inside = look_inside(box, part['path'])
+            if inside:
+                found.append(dict(inside, disk=disk, root=part['path'],
+                                  esps=[p['path'] for p in esps]))
+    if not found:
+        raise Stop('no hay ningún disco instalado por la receta en esta máquina')
+    if len(found) > 1:
+        names = ', '.join(f['root'] for f in found)
+        raise Stop(f'hay más de un sistema instalado por la receta ({names}): no elijo yo')
+    if len(found[0]['esps']) != 1:
+        raise Stop('el disco no tiene exactamente una partición EFI')
+    return found[0]
+
+
+def check_same_image(box, system):
+    """The stick carries one manifest: it must be the one this disk was made from."""
+    wanted = json.loads((box.stick / 'cuems/manifest.json').read_text()).get('id')
+    found = dict(line.split('=', 1) for line in system['release'].splitlines() if '=' in line)
+    if found.get('IMAGE_ID') != wanted:
+        raise Stop(f'el disco es la imagen "{found.get("IMAGE_ID")}" y el USB lleva el '
+                   f'manifiesto de "{wanted}": prepara el USB con el manifiesto de este disco')
+
+
+def confirm(box, system):
+    disk = system['disk']
+    box.say('')
+    box.say(f'  Disco:   {disk["path"]}  {(disk.get("model") or "").strip()}  {disk.get("size")}')
+    for line in system['release'].splitlines():
+        box.say(f'           {line}')
+    if system['sealed']:
+        box.say('  AVISO: este disco ya está sellado.')
+    box.say('')
+    box.say('Sellar borra de este disco las claves, la identidad y los registros.')
+    answer = box.ask(f'Escribe {CONFIRM} para continuar (cualquier otra cosa cancela): ')
+    if answer.strip() != CONFIRM:
+        raise Stop('cancelado: no se ha modificado nada')
+
+
+def tool(box, name, *args):
+    return box.run([sys.executable, '-B', str(box.stick / 'cuems/recipe' / name), *args],
+                   capture_output=True, text=True)
+
+
+def seal_and_check(box, system, reports):
+    root = str(box.target)
+    box.say('Guardando los registros del disco en el USB...')
+    box.must(['tar', '-C', f'{root}/var/log', '-czf', str(reports / 'var-log.tgz'), '.'],
+             'no se pueden guardar los registros')
+    locked = tool(box, 'lock', '--root', root)
+    if locked.returncode != 0:
+        raise Stop(f'no se puede listar los paquetes: {locked.stderr.strip()[-600:]}')
+    # Kept for the record. The manifest is checked as it is: with the disk's own
+    # list in it, the comparison of packages could never fail.
+    (reports / 'packages.json').write_text(locked.stdout)
+    manifest = (box.stick / 'cuems/manifest.json').read_text()
+    (reports / 'manifest.json').write_text(manifest)
+
+    box.say('Sellando...')
+    sealed = tool(box, 'seal', '--root', root)
+    (reports / 'seal.txt').write_text(sealed.stdout + sealed.stderr)
+    if sealed.returncode != 0:
+        raise Stop(f'el sellado ha fallado: {(sealed.stderr or sealed.stdout).strip()[-800:]}')
+
+    box.say('Comprobando la imagen (tarda un poco)...')
+    check = box.stick / 'cuems/check'
+    options = []
+    for option, name in (('--site-names', 'sites.txt'), ('--deny-uuids', 'uuids.txt'),
+                         ('--org-key', 'org.pub')):
+        if (check / name).is_file():
+            options += [option, str(check / name)]
+    checked = tool(box, 'image-check', '--root', root, '--manifest',
+                   str(reports / 'manifest.json'), *options)
+    (reports / 'image-check.txt').write_text(checked.stdout + checked.stderr)
+    return checked
+
+
+def mount(box, system):
+    box.target.mkdir(parents=True, exist_ok=True)
+    box.must(['mount', system['root'], str(box.target)], 'no se puede montar la raíz')
+    box.must(['mount', system['esps'][0], str(box.target / 'boot/efi')],
+             'no se puede montar la partición EFI')
+
+
+def unmount(box):
+    """What could not be unmounted."""
+    box.run(['sync'], capture_output=True, text=True)
+    return [str(point) for point in (box.target / 'boot/efi', box.target)
+            if box.run(['umount', str(point)], capture_output=True, text=True).returncode != 0]
+
+
+def offer_boot_test(box, reports):
+    """The test of a box that has never seen the disk: no entry in its firmware."""
+    listing = box.run(['efibootmgr'], capture_output=True, text=True).stdout or ''
+    entries = [line.split()[0][4:].rstrip('*') for line in listing.splitlines()
+               if line.startswith('Boot0') and line.split()[1:2] == ['debian']]
+    if len(entries) != 1:
+        return
+    box.say('')
+    answer = box.ask('¿Borrar la entrada de arranque "debian" para probar el arranque como en '
+                     'una caja nueva? [s/N]: ')
+    if answer.strip().lower() == 's':
+        done = box.run(['efibootmgr', '-q', '-b', entries[0], '-B'], capture_output=True, text=True)
+        box.say('Entrada borrada.' if done.returncode == 0 else 'No se ha podido borrar.')
+        (reports / 'boot-entry.txt').write_text(f'deleted debian {entries[0]}: '
+                                                f'{done.returncode}\n')
+
+
+def run(box):
+    system = find_installed(box)
+    check_same_image(box, system)
+    confirm(box, system)
+    box.must(['mount', '-o', 'remount,rw', str(box.stick)], 'no se puede escribir en el USB')
+    reports = box.stick / 'cuems/reports' / box.now.strftime('%Y%m%d-%H%M%S')
+    reports.mkdir(parents=True)
+    mounted = False
+    try:
+        mount(box, system)
+        mounted = True
+        checked = seal_and_check(box, system, reports)
+    finally:
+        left = unmount(box)
+        box.run(['sync'], capture_output=True, text=True)
+        if mounted and left:
+            box.say(f'ATENCIÓN: sigue montado {", ".join(left)}')
+    if left:
+        raise Stop(f'el disco sigue montado ({", ".join(left)}): no lo captures; apaga la caja')
+    box.say('')
+    box.say('=== Resultado de image-check')
+    for line in (checked.stdout + checked.stderr).strip().splitlines()[-25:]:
+        box.say(f'  {line}')
+    box.say('')
+    if checked.returncode == 0:
+        box.say('SELLADO y APTO. El disco está desmontado. No lo arranques si lo vas a capturar.')
+    else:
+        box.say('SELLADO, pero image-check NO da el disco por bueno: NO capturar.')
+        box.say('(En una instalación de prueba es lo esperado; mira los rechazos de arriba.)')
+        box.say('El disco está desmontado.')
+    box.say(f'Informes en el USB: cuems/reports/{reports.name}')
+    offer_boot_test(box, reports)
+    box.run(['sync'], capture_output=True, text=True)
+    return 0 if checked.returncode == 0 else NOT_PASSED
+
+
+def finish(box, code):
+    """Power off only after a run that went to its end. When the gate did not
+    pass, a bare Enter is not enough: the screen is the first place to read why."""
+    if code == 0:
+        answer = box.ask('\nPulsa Intro para apagar (o escribe "consola" y pulsa Intro): ')
+        off = answer.strip() == ''
+    elif code == NOT_PASSED:
+        answer = box.ask('\nEscribe "apagar" cuando hayas leído el resultado '
+                         '(cualquier otra cosa: consola): ')
+        off = answer.strip().lower() == 'apagar'
+    else:
+        box.ask('\nPulsa Intro para ir a la consola: ')
+        off = False
+    if off:
+        box.run(['poweroff'])
+
+
+def stick_root(program):
+    """<stick>/cuems/recipe/live/seal-box"""
+    return program.parents[3]
+
+
+def main():
+    box = Box(stick_root(pathlib.Path(__file__).resolve()))
+    if os.geteuid() != 0:
+        box.say('seal-box necesita root')
+        return 2
+    try:
+        code = run(box)
+    except Stop as e:
+        box.say(f'\nPARADO: {e}')
+        code = 1
+    except Exception as e:  # whatever it is, say it and do not power off
+        box.say(f'\nERROR: {e}')
+        code = 1
+    finish(box, code)
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

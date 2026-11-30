@@ -20,6 +20,7 @@ disk is not armed: seal it again, or reinstall).
 import argparse
 import os
 import pathlib
+import stat
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -50,6 +51,9 @@ REMOVE = [
     ('root/.ssh', lambda n: n in ('authorized_keys', 'known_hosts')),
     # The mark by which the install knew its build box.
     ('etc', lambda n: n == 'cuems-build-box'),
+    # The editor's database, made at its first start. Reached only when the
+    # library holds no project and no media.
+    ('opt/cuems_library', lambda n: n.startswith('project-manager.db')),
     # The account files as they were before the last change: an old password stays there.
     ('etc', lambda n: n in ('shadow-', 'gshadow-')),
     # The build box's key fingerprint on its login screen.
@@ -91,9 +95,14 @@ def check_tree_is_ours(tree):
     if not status.endswith(' installed') or version != imagetree.TEMPLATE_UTILS:
         raise Refused(f'the settings template is that of cuems-utils {imagetree.TEMPLATE_UTILS}, '
                       f'the disk has "{version or "none"}": update recipe/templates first')
-    for part in ('projects', 'media'):
-        if tree.children(f'opt/cuems_library/{part}'):
-            raise Refused(f'the library holds {part}: this is a box in use, not a fresh install')
+    # The services make the folders at their first start: only what is in them,
+    # files or links, makes this a box in use.
+    for part in ('projects', 'media', 'trash'):
+        held = [rel for rel, info in tree.walk(f'opt/cuems_library/{part}')
+                if not stat.S_ISDIR(info.st_mode)]
+        if held:
+            raise Refused(f'the library holds {part} ({", ".join(sorted(held)[:3])}): this is a '
+                          'box in use, not a fresh install')
     # A link where a directory is expected would stop the seal half way.
     for directory in [d for d, _ in REMOVE] + [d for d, _ in EMPTY] + [LOGS, JOURNAL,
                                                                       'var/lib/dbus', 'home',

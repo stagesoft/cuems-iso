@@ -816,3 +816,59 @@ def test_base_files_man_link_passes_and_any_other_does_not(sealed):
 def test_any_other_key_in_those_two_files_is_still_found(sealed, rel):
     sealed.write(rel, '-----BEGIN PGP ' + 'PRIVATE KEY BLOCK-----\n' + PRIVATE_KEY)
     assert any(rel in f and 'private key' in f for f in failures(sealed))
+
+
+# --- the library a fresh install has ------------------------------------------------
+
+# What cuems-utils makes when a service starts, as listed on a box.
+FOLDERS = ['projects', 'media/thumbnails', 'media/waveforms', 'trash/projects',
+           'trash/media/thumbnails', 'trash/media/waveforms']
+
+
+def with_folders(image):
+    for rel in FOLDERS:
+        (image.root / 'opt/cuems_library' / rel).mkdir(parents=True, exist_ok=True)
+
+
+def test_the_empty_folders_the_services_make_do_not_make_it_a_box_in_use(image):
+    with_folders(image)
+    seal.seal_tree(tree_mod.Tree(image.root))
+    image.dpkg()
+    for rel in FOLDERS:
+        assert (image.root / 'opt/cuems_library' / rel).is_dir(), rel
+    assert failures(image) == []
+
+
+@pytest.mark.parametrize('rel', ['projects/show/script.xml', 'media/clip.mov',
+                                 'media/waveforms/clip.dat', 'trash/projects/old/script.xml',
+                                 'trash/media/old.wav'])
+def test_a_file_anywhere_in_the_library_still_refuses(image, rel):
+    with_folders(image)
+    image.write(f'opt/cuems_library/{rel}', 'x')
+    with pytest.raises(seal.Refused, match=rel.split('/')[0]):
+        seal.seal_tree(tree_mod.Tree(image.root))
+    assert image.exists('etc/ssh/ssh_host_rsa_key') and image.exists(f'opt/cuems_library/{rel}')
+
+
+def test_a_link_in_the_library_refuses_too(image):
+    with_folders(image)
+    image.link('opt/cuems_library/media/elsewhere', '/mnt/other')
+    with pytest.raises(seal.Refused, match='media'):
+        seal.seal_tree(tree_mod.Tree(image.root))
+
+
+def test_the_editors_database_does_not_go_into_the_image(image):
+    """It is made at the editor's first start, with this box's records."""
+    with_folders(image)
+    for name in ('project-manager.db', 'project-manager.db-wal', 'project-manager.db-shm'):
+        image.write(f'opt/cuems_library/{name}', 'db')
+    seal.seal_tree(tree_mod.Tree(image.root))
+    assert not [p for p in (image.root / 'opt/cuems_library').iterdir() if p.is_file()]
+
+
+def test_any_other_file_in_the_librarys_root_stays_for_the_check_to_say(image):
+    with_folders(image)
+    image.write('opt/cuems_library/notes.txt', 'x')
+    seal.seal_tree(tree_mod.Tree(image.root))
+    image.dpkg()
+    assert any('opt/cuems_library/notes.txt' in f for f in failures(image))
