@@ -670,3 +670,16 @@ def test_a_disk_that_cannot_be_read_refuses_the_box(setup):
     shutil.rmtree(box.root / 'sys')
     with pytest.raises(onbox.Refused, match='after the root'):
         go(box, data)
+
+
+def test_the_installer_asks_which_network_port():
+    """Preseeded "auto" with the answers on the stick (read before the network is
+    set up): netcfg found no link in time, took the Wi-Fi, remembered it, and on
+    the next try restored it although it had found the cable (netcfg
+    netcfg_get_interface; seen on a box)."""
+    assert not any('netcfg/choose_interface' in line for line in active(render()))
+
+
+def test_a_port_is_given_time_to_find_its_cable():
+    """The default is 3 s; a 1 Gb port on a box took a little longer."""
+    assert 'd-i netcfg/link_wait_timeout string 15' in active(render())

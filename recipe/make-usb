@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Stagelab Coop SCCL
+# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
+
+"""make-usb - the Debian installer stick for one build box, with nothing to type.
+
+    recipe/make-usb --iso debian-12-amd64-netinst.iso --sha256sums SHA256SUMS
+                    --signature SHA256SUMS.sign --org-key ORG.pub
+                    --root-size-mb N --out OUT.iso
+
+It takes the official netinst image, adds the answer file (recipe/render-preseed)
+and one boot menu entry, "Instalar CUEMS", first in the menu. Whoever stands at
+the box picks it, then answers only what the installer still asks: which disk,
+and the confirmations. The menu waits: nothing starts by itself. The network is
+still needed, for the packages. **Boot the stick in UEFI mode:** the entry is in
+the UEFI menu only (the recipe makes an UEFI disk).
+
+OUT.iso holds this build's token, also written to OUT.iso.token: recipe/install
+needs it. Both are private and never go into git. One image, one build box.
+
+Write it to the stick (it erases the stick; check the device first):
+    sudo dd if=OUT.iso of=/dev/sdX bs=4M status=progress conv=fsync
+
+Needs xorriso, bsdtar and Debian's keyring (debian-keyring). Exit codes: 0 made; 1 failed; 2 refused.
+"""
+
+import argparse
+import hashlib
+import importlib.machinery
+import importlib.util
+import os
+import pathlib
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.dont_write_bytecode = True
+DEBIAN_KEYRING = pathlib.Path('/usr/share/keyrings/debian-role-keys.gpg')
+
+ON_STICK = '/cuems/preseed.cfg'
+MENU = '/boot/grub/grub.cfg'
+# What the person would be asked before the answer file can be read goes on the
+# command line. No "auto" and no lower priority: the installer must go on asking
+# which disk.
+CMDLINE = f'preseed/file=/cdrom{ON_STICK} locale=en_US.UTF-8 keymap=es'
+
+
+class Refused(Exception):
+    pass
+
+
+class Failed(Exception):
+    pass
+
+
+def renderer():
+    loader = importlib.machinery.SourceFileLoader('render_preseed', str(HERE / 'render-preseed'))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def check_iso(iso, sums):
+    iso = pathlib.Path(iso)
+    listed = {}
+    for line in pathlib.Path(sums).read_text().splitlines():
+        words = line.split()
+        if len(words) == 2:
+            listed[words[1].lstrip('*')] = words[0].lower()
+    if iso.name not in listed:
+        raise Refused(f'{iso.name} is not in {sums}')
+    digest = hashlib.sha256()
+    with open(iso, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            digest.update(block)
+    if digest.hexdigest() != listed[iso.name]:
+        raise Refused(f'{iso}: the checksum is not the one in {sums}')
+
+
+def check_signature(sums, signature, keyring=DEBIAN_KEYRING):
+    if not keyring.is_file():
+        raise Refused(f'{keyring} is not here: install debian-keyring, or give no --signature')
+    done = subprocess.run(['gpgv', '--keyring', str(keyring), str(signature), str(sums)],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        raise Refused(f'the signature of {sums} is not a Debian signature:\n{done.stderr}')
+
+
+def with_entry(menu, extra=''):
+    """The image's menu with our entry before the others."""
+    at = menu.find('menuentry')
+    if at < 0 or '/install.amd/initrd.gz' not in menu:
+        raise Refused('this is not the boot menu of a Debian amd64 installer')
+    words = ' '.join(w for w in (CMDLINE, extra) if w)
+    entry = ("menuentry --hotkey=u 'Instalar CUEMS (build box: asks for the disk)' {\n"
+             "    set background_color=black\n"
+             f"    linux    /install.amd/vmlinuz vga=788 {words} --- quiet\n"
+             "    initrd   /install.amd/initrd.gz\n"
+             "}\n")
+    return menu[:at] + entry + menu[at:]
+
+
+def with_checksums(listing, files):
+    """md5sum.txt, so that the installer's own integrity check still passes."""
+    kept = [line for line in listing.splitlines()
+            if line.split('  ', 1)[-1] not in files]
+    kept += [f'{hashlib.md5(data).hexdigest()}  {name}' for name, data in sorted(files.items())]
+    return ''.join(f'{line}\n' for line in kept)
+
+
+def read_from_image(iso, member, run):
+    done = run(['bsdtar', '-xOf', str(iso), member], capture_output=True)
+    if done.returncode != 0:
+        raise Failed(f'cannot read {member} from {iso}')
+    return done.stdout
+
+
+def write_token(path, token):
+    path.write_text(token + '\n')
+    os.chmod(path, 0o600)
+
+
+def make(iso, out, org_key, root_size_mb, snapshot=None, run=subprocess.run, xorriso='xorriso',
+         extra_answers='', extra_cmdline='', menu_prefix=''):
+    """Write OUT and OUT.token; return the token. The extra_* and menu_prefix
+    arguments are the virtual machine test's: a person at a box needs none."""
+    iso, out = pathlib.Path(iso).resolve(), pathlib.Path(out).resolve()
+    token_file = pathlib.Path(f'{out}.token')
+    if out.is_relative_to(REPO):
+        raise Refused(f'{out} is inside the repository: the image holds a build token')
+    for path in (out, token_file):
+        if os.path.lexists(path):
+            raise Refused(f'{path} exists: it is not written over')
+    token = secrets.token_hex(16)
+    answers = renderer().render(org_key, root_size_mb, token, snapshot) + extra_answers
+    menu = menu_prefix + with_entry(read_from_image(iso, 'boot/grub/grub.cfg', run).decode(),
+                                    extra_cmdline)
+    listing = read_from_image(iso, 'md5sum.txt', run).decode()
+    old_mask = os.umask(0o077)
+    # Made under another name: nothing called OUT exists until both are whole.
+    part = out.with_name(out.name + '.part')
+    if os.path.lexists(part):
+        raise Refused(f'{part} exists: it is not written over')
+    try:
+        with tempfile.TemporaryDirectory(prefix='cuems-usb-') as folder:
+            work = pathlib.Path(folder)
+            maps = {ON_STICK: answers, MENU: menu,
+                    '/md5sum.txt': with_checksums(listing, {f'.{ON_STICK}': answers.encode(),
+                                                            f'.{MENU}': menu.encode()})}
+            command = [xorriso, '-indev', str(iso), '-outdev', str(part),
+                       '-boot_image', 'any', 'replay']
+            for number, (place, text) in enumerate(maps.items()):
+                source = work / str(number)
+                source.write_text(text)
+                command += ['-map', str(source), place]
+            done = run(command, capture_output=True)
+            if done.returncode != 0 or not part.is_file():
+                raise Failed(f'xorriso failed: {(done.stderr or b"").decode(errors="replace")[-600:]}')
+        os.chmod(part, 0o600)
+        write_token(token_file, token)
+        os.replace(part, out)
+    except BaseException:
+        # Both hold the token: neither stays.
+        part.unlink(missing_ok=True)
+        token_file.unlink(missing_ok=True)
+        raise
+    finally:
+        os.umask(old_mask)
+    return token
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='make-usb', description=__doc__.split('\n')[0])
+    parser.add_argument('--iso', required=True, help='the official Debian 12 netinst image')
+    parser.add_argument('--sha256sums', required=True, help="Debian's SHA256SUMS for it")
+    signed = parser.add_mutually_exclusive_group()
+    signed.add_argument('--signature', help="Debian's SHA256SUMS.sign")
+    signed.add_argument('--insecure-no-signature', action='store_true',
+                        help='take the checksum list on trust')
+    parser.add_argument('--org-key', required=True, help="file with the organisation's public key")
+    parser.add_argument('--root-size-mb', type=int, required=True)
+    parser.add_argument('--snapshot')
+    parser.add_argument('--out', required=True, help='the image to make, outside the repository')
+    args = parser.parse_args(argv)
+    # A stop asked for from outside cleans up like Ctrl-C.
+    def stop(*_):
+        raise KeyboardInterrupt
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        for tool, package in (('xorriso', 'xorriso'), ('bsdtar', 'libarchive-tools')):
+            if not shutil.which(tool):
+                raise Refused(f'{tool} is not installed (apt install {package})')
+        if args.signature:
+            check_signature(args.sha256sums, args.signature)
+        elif args.insecure_no_signature:
+            print("make-usb: Debian's signature is not checked: the checksum list is taken on "
+                  'trust', file=sys.stderr)
+        else:
+            raise Refused("give --signature with Debian's SHA256SUMS.sign "
+                          '(or say --insecure-no-signature)')
+        check_iso(args.iso, args.sha256sums)
+        key = '\n'.join(l for l in pathlib.Path(args.org_key).read_text().splitlines()
+                        if l.strip() and not l.startswith('#'))
+        token = make(args.iso, args.out, key, args.root_size_mb, args.snapshot)
+    except (Refused, ValueError) as e:
+        print(f'make-usb: REFUSED: {e}', file=sys.stderr)
+        return 2
+    except (Failed, OSError) as e:
+        print(f'make-usb: FAILED: {e}', file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print('make-usb: stopped; nothing was left', file=sys.stderr)
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    print(f'made {args.out}')
+    print(f'for recipe/install on the box made with it: --box-token {token} (also in {args.out}.token)')
+    print(f'write it, after checking the device: sudo dd if={args.out} of=/dev/sdX bs=4M '
+          'status=progress conv=fsync')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

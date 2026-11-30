@@ -14,7 +14,11 @@ d-i keyboard-configuration/xkb-keymap select es
 d-i time/zone string Europe/Madrid
 d-i clock-setup/utc boolean true
 
-d-i netcfg/choose_interface select auto
+# Which network port is NOT answered: whoever stands at the box chooses it (the
+# one with a link is preselected). Read from the stick, "auto" took the Wi-Fi when
+# the cable's link came late, and kept it.
+# netcfg waits 3 s for a link by default; a wired port can need a little more.
+d-i netcfg/link_wait_timeout string 15
 d-i netcfg/get_hostname string @@HOSTNAME@@
 d-i netcfg/hostname string @@HOSTNAME@@
 d-i netcfg/get_domain string

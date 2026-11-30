@@ -5,7 +5,11 @@
 
 """preseed_vm - install Debian with the answer file in a virtual machine.
 
-    python3 -B tests/vm/preseed_vm.py --iso DEBIAN-12-NETINST.iso --work NEW_DIR
+    python3 -B tests/vm/preseed_vm.py --iso DEBIAN-12-NETINST.iso --work NEW_DIR [--stick]
+
+With --stick it makes the image of recipe/make-usb and boots the machine from it:
+its boot menu, its answer file read from the stick. Without it, the installer's
+kernel is started directly and the answer file comes over the network.
 
 What no test of the text can show: what the installer really does with the
 answers. It runs the real installer (UEFI, KVM, the network of the host) on an
@@ -18,7 +22,8 @@ machine gets, and nowhere else. The last notice is answered too, so that the
 machine ends.
 
 It does not show what depends on the box: its firmware, its disks beside the
-USB stick, its network cards.
+USB stick, its network cards. It has ONE wired card, with its link up at once: a
+late link, a second card or Wi-Fi are only seen on a box.
 
 Needs qemu-system-x86, /dev/kvm, OVMF, bsdtar, sfdisk and debugfs. Not run by
 pytest: it takes minutes and downloads from the Debian mirror.
@@ -48,13 +53,14 @@ d-i partman/choose_partition select finish
 d-i partman/confirm boolean true
 d-i partman/confirm_nooverwrite boolean true
 d-i finish-install/reboot_in_progress note
+d-i netcfg/choose_interface select auto
 """
 
 
-def renderer():
+def recipe_tool(name):
     sys.dont_write_bytecode = True
-    loader = importlib.machinery.SourceFileLoader('render_preseed',
-                                                  str(REPO / 'recipe/render-preseed'))
+    loader = importlib.machinery.SourceFileLoader(name.replace('-', '_'),
+                                                  str(REPO / 'recipe' / name))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
@@ -109,6 +115,9 @@ def main(argv=None):
     parser.add_argument('--work', required=True, help='a directory that does not exist yet')
     parser.add_argument('--root-size-mb', type=int, default=32000)
     parser.add_argument('--minutes', type=int, default=30)
+    parser.add_argument('--stick', action='store_true',
+                        help="boot from recipe/make-usb's image, through its menu")
+    parser.add_argument('--xorriso', default='xorriso')
     args = parser.parse_args(argv)
     iso = pathlib.Path(args.iso).resolve()
     work = pathlib.Path(args.work).resolve()
@@ -119,17 +128,34 @@ def main(argv=None):
 
     # A key made for this run: nothing real goes into the machine.
     run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'vm@test', '-f', str(work / 'key')])
-    token = secrets.token_hex(16)
-    answers = renderer().render((work / 'key.pub').read_text(), args.root_size_mb, token)
-    (served / 'preseed.cfg').write_text(answers + FOR_THE_VM_ONLY)
-    run(['bsdtar', '-xf', str(iso), '-C', str(boot), 'install.amd/vmlinuz',
-         'install.amd/initrd.gz'])
-
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(served))
-    # On the loopback only: the machine reaches it as 10.0.2.2.
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f'http://10.0.2.2:{server.server_address[1]}/preseed.cfg'
+    serial = 'DEBIAN_FRONTEND=text console=ttyS0,115200n8'
+    server = None
+    stick = iso
+    if args.stick:
+        stick = work / 'cuems-install.iso'
+        # For the machine only: it picks the first entry itself, and says it on
+        # the serial line.
+        token = recipe_tool('make-usb').make(
+            iso, stick, (work / 'key.pub').read_text().strip(), args.root_size_mb,
+            xorriso=args.xorriso, extra_answers=FOR_THE_VM_ONLY, extra_cmdline=serial,
+            menu_prefix='set default=0\nset timeout=5\n')
+        start_with = []
+    else:
+        token = secrets.token_hex(16)
+        answers = recipe_tool('render-preseed').render((work / 'key.pub').read_text(),
+                                                       args.root_size_mb, token)
+        (served / 'preseed.cfg').write_text(answers + FOR_THE_VM_ONLY)
+        run(['bsdtar', '-xf', str(iso), '-C', str(boot), 'install.amd/vmlinuz',
+             'install.amd/initrd.gz'])
+        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(served))
+        # On the loopback only: the machine reaches it as 10.0.2.2.
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f'http://10.0.2.2:{server.server_address[1]}/preseed.cfg'
+        start_with = ['-kernel', str(boot / 'install.amd/vmlinuz'),
+                      '-initrd', str(boot / 'install.amd/initrd.gz'),
+                      '-append', f'auto=true priority=critical url={url} {serial} '
+                                 '--- console=ttyS0,115200n8']
 
     disk = work / 'disk.raw'
     with open(disk, 'wb') as f:
@@ -143,13 +169,9 @@ def main(argv=None):
         '-drive', f'if=virtio,format=raw,file={disk}',
         # The ISO as a USB stick, as at a box: a second disk beside the one to fill.
         '-device', 'qemu-xhci',
-        '-drive', f'if=none,id=stick,format=raw,readonly=on,file={iso}',
-        '-device', 'usb-storage,drive=stick,removable=on',
-        '-netdev', 'user,id=net0', '-device', 'virtio-net-pci,netdev=net0',
-        '-kernel', str(boot / 'install.amd/vmlinuz'),
-        '-initrd', str(boot / 'install.amd/initrd.gz'),
-        '-append', f'auto=true priority=critical url={url} DEBIAN_FRONTEND=text '
-                   'console=ttyS0,115200n8 --- console=ttyS0,115200n8']
+        '-drive', f'if=none,id=stick,format=raw,readonly=on,file={stick}',
+        '-device', 'usb-storage,drive=stick,removable=on' + (',bootindex=0' if args.stick else ''),
+        '-netdev', 'user,id=net0', '-device', 'virtio-net-pci,netdev=net0', *start_with]
     with open(work / 'console.log', 'wb') as log:
         try:
             subprocess.run(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -159,7 +181,8 @@ def main(argv=None):
                   f'{work / "console.log"}', file=sys.stderr)
             return 1
         finally:
-            server.shutdown()
+            if server:
+                server.shutdown()
     try:
         found = examine(disk)
     except (subprocess.CalledProcessError, KeyError, ValueError) as e:
@@ -167,6 +190,7 @@ def main(argv=None):
               file=sys.stderr)
         return 1
     found['build mark is the token'] = found.pop('build mark', '') == token
+    found['started from'] = 'the stick of make-usb' if args.stick else 'the installer kernel'
     print(json.dumps(found, indent=2))
     wrong = verdict(found, args.root_size_mb)
     for why in wrong:

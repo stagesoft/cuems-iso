@@ -71,6 +71,25 @@ written by hand: nothing checks it against a signed release index.
 After a first install, `sudo recipe/lock --root /mnt/target` prints the package
 list that goes into the manifest's `packages`.
 
+## `make-usb`: the installer stick
+
+    recipe/make-usb --iso debian-12-amd64-netinst.iso --sha256sums SHA256SUMS \
+        --signature SHA256SUMS.sign --org-key ORG.pub --root-size-mb N --out OUT.iso
+
+It makes a copy of the official image that holds the answer file and a first menu
+entry, **Instalar CUEMS**: nothing to type at the box. It replaces serving the file
+over the network (`render-preseed`, then `url=…` typed at the installer's menu).
+The menu waits for a person, the installer asks which network port (choose the
+cabled one: on the N97 box tried, `enp2s0`, the case's LAN2; the list may not
+have it preselected) and still asks which disk, and the network
+is still needed for the packages. **Boot it in UEFI mode** (the entry is in the
+UEFI menu only). `OUT.iso` and `OUT.iso.token` hold this build's
+token (`recipe/install --box-token`): private, never in git, one image per build
+box. Needs `xorriso`, `bsdtar` (`libarchive-tools`) and `debian-keyring`. Write it
+with `dd`, after checking the device: it erases the
+stick. Proven in a virtual machine (`tests/vm/preseed_vm.py --stick`); not yet on
+a box.
+
 ## `seal`
 
 Removes what no two boxes may share (SSH host keys, TLS keys and certificate,
