@@ -41,7 +41,8 @@ REMOVE = [
     ('etc/avahi/services', lambda n: n == 'cuems.service'),
     ('etc/network', lambda n: n.startswith('interfaces.cuems-') or n.endswith('.dpkg-old')),
     ('var/lib/cuems', lambda n: n in ('firstboot.armed', 'firstboot.state', 'firstboot.json',
-                                      'set-role.switched-off', 'platform.pending')),
+                                      'set-role.switched-off', 'platform.pending',
+                                      'tpm.json')),
     ('var/lib/dhcp', lambda n: n.endswith('.leases') or n.endswith('.leases~')),
     ('var/lib/systemd', lambda n: n == 'random-seed'),
     ('boot/efi', lambda n: n == 'cuems-seed.txt'),
@@ -49,6 +50,8 @@ REMOVE = [
     ('root/.ssh', lambda n: n in ('authorized_keys', 'known_hosts')),
     # The mark by which the install knew its build box.
     ('etc', lambda n: n == 'cuems-build-box'),
+    # The build box's key fingerprint on its login screen.
+    ('etc/issue.d', lambda n: n == 'cuems-build-box.issue'),
 ]
 # Emptied; the directory stays.
 EMPTY = [('var/lib/apt/lists', ('lock', 'partial', 'auxfiles')),
@@ -68,7 +71,10 @@ class Refused(Exception):
 
 def check_tree_is_ours(tree):
     """Everything that can say no is asked before the first change."""
-    mounted = tree.mounted_inside()
+    try:
+        mounted = tree.mounted_inside()
+    except OSError as e:
+        raise Refused(f'what is mounted cannot be read: {e}') from e
     if mounted:
         raise Refused(f'something is mounted inside the disk, and it is not part of it: '
                       f'{", ".join(mounted)}. Unmount it first')

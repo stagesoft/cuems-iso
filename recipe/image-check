@@ -34,6 +34,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.append(str(HERE / 'lib'))
 import imagetree  # noqa: E402
+import manifest as manifest_rules  # noqa: E402
 
 SENTINEL = '00000000-0000-0000-0000-000000000000'
 UUID = re.compile(r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}')
@@ -48,6 +49,8 @@ NO_SHELL = ('nologin', 'false', 'sync')
 BRIDGE_CONF = 'etc/cuems/power-bridge.conf'
 BRIDGE_DEFAULT = 'usr/share/cuems/power-bridge.conf.default'
 COMPILERS = re.compile(r'^(?:[\w.+-]+-linux-gnu-)?(?:gcc|g\+\+|clang|clang\+\+|tcc)(?:-\d+)?$')
+# Where a uuid from the list to refuse is looked for.
+STATE_TREES = ('etc', 'home', 'root', 'opt', 'var', 'tmp', 'srv', 'usr/local', imagetree.EFI)
 # Where every file must be a package's or the manifest's.
 OWNED_TREES = ('etc/cuems', 'opt', 'usr/local', 'home', 'root')
 MERGED = ('bin', 'sbin', 'lib', 'lib32', 'lib64', 'libx32')
@@ -146,6 +149,10 @@ def check_identity(disk, report, deny_uuids):
     if (tree.read('etc/hostname') or '').strip() != 'localhost':
         report.fail('identity', 'etc/hostname', 'the hostname must be localhost')
     denied = {u.lower() for u in deny_uuids or []}
+    # A refused uuid anywhere a box keeps state; the other rules are about /etc.
+    for rel, _ in disk.under(*STATE_TREES):
+        if {u.lower() for u in disk.search(rel, UUID)} & denied:
+            report.fail('identity', rel, 'holds a uuid from the list to refuse')
     for rel, _ in disk.under('etc'):
         found = {u.lower() for u in disk.search(rel, UUID)}
         if rel.startswith(('etc/cuems/', 'etc/avahi/')) and not rel.endswith('.xsd'):
@@ -153,8 +160,6 @@ def check_identity(disk, report, deny_uuids):
                 report.fail('identity', rel, 'holds a uuid that is not the sentinel')
         if any(u.startswith(TEMPLATE_UUID_PREFIXES) for u in found):
             report.fail('identity', rel, "holds a package template's example uuid")
-        if found & denied:
-            report.fail('identity', rel, 'holds a uuid from the list to refuse')
     if deny_uuids is None:
         report.unchecked('identity', 'no list of uuids to refuse was given (--deny-uuids; an '
                                      'empty file says there are none)')
@@ -326,8 +331,13 @@ def check_ready(disk, report):
     """What the first boot needs, and the mark of a trial install."""
     tree = disk.tree
     release = tree.read('etc/cuems/image-release') or ''
-    if not re.search(r'^IMAGE_ID=\S+', release, re.M):
-        report.fail('ready', 'etc/cuems/image-release', 'no IMAGE_ID')
+    wanted_id = disk.manifest.get('id')
+    if not (isinstance(wanted_id, str) and manifest_rules.DATED_ID.fullmatch(wanted_id)):
+        report.fail('ready', 'etc/cuems/image-release',
+                    'the manifest\'s id is not base-bookworm-<YYYYMMDD>.<n>, so no IMAGE_ID fits it')
+    elif not re.search(rf'^IMAGE_ID={re.escape(wanted_id)}$', release, re.M):
+        report.fail('ready', 'etc/cuems/image-release',
+                    f'IMAGE_ID is not the manifest\'s "{wanted_id}"')
     if re.search(r'^TRIAL=yes\b', release, re.M):
         report.fail('ready', 'etc/cuems/image-release', 'a trial install: never captured')
     if not tree.exists('var/lib/cuems/firstboot.armed'):
@@ -335,6 +345,11 @@ def check_ready(disk, report):
     for rel in ('var/lib/cuems/firstboot.state', 'var/lib/cuems/firstboot.json'):
         if tree.exists(rel):
             report.fail('ready', rel, 'left by a first boot: this disk was booted after sealing')
+    if tree.exists('var/lib/cuems/tpm.json'):
+        report.fail('ready', 'var/lib/cuems/tpm.json', "one box's TPM identity")
+    if tree.exists('etc/issue.d/cuems-build-box.issue'):
+        report.fail('ready', 'etc/issue.d/cuems-build-box.issue',
+                    "the build box's key fingerprint")
     if tree.exists('boot/efi/cuems-seed.txt'):
         report.fail('ready', 'boot/efi/cuems-seed.txt', 'a cuems-seed file: it belongs to one box')
     for name in ('settings.xml', 'network_map.xml'):
@@ -344,6 +359,9 @@ def check_ready(disk, report):
     if not tree.is_dir(f'{imagetree.EFI}/EFI'):
         report.fail('ready', imagetree.EFI, 'no EFI directory: the EFI partition is not mounted, '
                                             'so nothing on it was checked')
+    elif not tree.is_file(f'{imagetree.EFI}/EFI/BOOT/BOOTX64.EFI'):
+        report.fail('ready', f'{imagetree.EFI}/EFI/BOOT/BOOTX64.EFI',
+                    'no loader at the removable path: another box would not boot this disk')
     states = tree.packages()
     for name in REQUIRED_PACKAGES:
         if not states.get(name, ('', ''))[0].endswith(' installed'):

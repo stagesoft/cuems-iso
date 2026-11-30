@@ -138,9 +138,10 @@ def plan(host, manifest_path, directories, trial, commit, token, check_repo=None
     send = ['scp', '-o', 'BatchMode=yes', str(manifest_path), f'{host}:{STAGE}/manifest.json']
     log = f'{STAGE}/install.log'
     # --collect: a failed run does not keep the unit's name taken for the next.
+    # stderr inherits stdout's descriptor: opened twice, one file loses lines.
     run = (f'cd {STAGE} && mv -f -- *.deb debs/ && '
            f'systemd-run --unit=cuems-recipe --collect --wait '
-           f'-p StandardOutput=truncate:{log} -p StandardError=append:{log} '
+           f'-p StandardOutput=truncate:{log} -p StandardError=inherit '
            f'/usr/bin/python3 {STAGE}/on-box --manifest {STAGE}/manifest.json --commit {commit} '
            f'--box-token {token}{" --trial" if trial else ""}; code=$?; cat {log}; exit $code')
     return [prepare, copy, send, ssh + [run]]

@@ -171,7 +171,9 @@ def test_the_commands_copy_then_run_once_on_one_connection(tmp_path):
     assert 'systemd-run' in run and '--wait' in run and '/root/recipe/on-box' in run
     assert 'cat /root/recipe/install.log' in run and '--trial' not in run
     assert '--collect' in run and 'StandardOutput=truncate:' in run
-    assert 'StandardError=append:' in run and f'--box-token {TOKEN}' in run
+    # One descriptor for both: two on the same file overwrite each other.
+    assert 'StandardError=inherit' in run and 'StandardError=append' not in run
+    assert f'--box-token {TOKEN}' in run
     for command in commands:
         assert 'StrictHostKeyChecking=no' not in ' '.join(command)
 
@@ -516,3 +518,14 @@ def test_a_manifest_from_outside_the_repository_stops_a_capture_install(repo, tm
     other.write_text('x')
     with pytest.raises(install.Refused, match='repository'):
         install.check_clean_recipe(other, repo=repo)
+
+
+def test_the_login_screen_shows_the_key_to_compare_at_the_first_contact():
+    """No user, no password: nobody can read the fingerprint at the console later."""
+    assert ('ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub > '
+            '/etc/issue.d/cuems-build-box.issue') in render()
+
+
+def test_no_disc_stays_in_the_package_sources():
+    """Installed from a DVD, a cdrom entry would make every apt update ask for it."""
+    assert 'd-i apt-setup/disable-cdrom-entries boolean true' in active(render())

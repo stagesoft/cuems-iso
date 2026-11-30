@@ -22,6 +22,8 @@ d-i hw-detect/load_firmware boolean true
 
 @@MIRROR@@
 d-i apt-setup/non-free-firmware boolean true
+# From a DVD too, the installed system takes its packages from the mirror only.
+d-i apt-setup/disable-cdrom-entries boolean true
 
 # No password anywhere, no user: the way in is the organisation's key, as root,
 # until cuems-common closes it and makes cuems-admin.
@@ -59,6 +61,7 @@ d-i preseed/late_command string                                          \
     in-target mkdir -p -m 0700 /root/.ssh ;                              \
     in-target sh -c 'echo "@@ORG_KEY@@" > /root/.ssh/authorized_keys' ;   \
     in-target chmod 0600 /root/.ssh/authorized_keys ;                    \
-    in-target sh -c 'echo "@@TOKEN@@" > /etc/cuems-build-box'
+    in-target sh -c 'echo "@@TOKEN@@" > /etc/cuems-build-box' ;         \
+    in-target sh -c 'mkdir -p /etc/issue.d ; ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub > /etc/issue.d/cuems-build-box.issue'
 
 d-i finish-install/reboot_in_progress note

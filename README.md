@@ -39,6 +39,19 @@ root login. The box side installs everything in one apt run, sets the born state
 stops the services. It does not change the running network, reboot, arm the
 first boot or apply platform settings. **Do not reboot the box afterwards.**
 
+**First contact with the box.** The workstation does not know the new box's SSH
+key, and `install` never accepts an unknown one. The box has no user or password
+to log in with, so the Debian install leaves the key's fingerprint on its login
+screen. Before `install`:
+
+    ssh-keygen -R BOX
+    ssh -o HostKeyAlgorithms=ssh-ed25519 root@BOX true
+
+The first line drops what an earlier build at that address left. At the second,
+**compare the fingerprint ssh shows with the one on the box's screen**, and
+answer `yes` only if they are the same. The seal removes the line from the
+screen. (UNTESTED on a box.)
+
 **It runs only on the box made for this build**: the installer left the token in
 `/etc/cuems-build-box`, and the box side refuses a box without it (a mistyped
 address would otherwise reach any fresh Debian 12).

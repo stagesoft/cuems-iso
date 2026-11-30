@@ -37,6 +37,7 @@ SENTINEL = '00000000-0000-0000-0000-000000000000'
 ORG_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleOrgKeyOnly org@example'
 # Built in pieces so that this file does not itself look like a leaked key.
 PRIVATE_KEY = '-----BEGIN OPENSSH ' + 'PRIVATE KEY-----\nabc\n-----END OPENSSH ' + 'PRIVATE KEY-----\n'
+IMAGE_ID = 'base-bookworm-20260101.1'
 BRIDGE_DEFAULT = 'shelly_password =                         # optional\nauto_play = false\n'
 PACKAGES = {'cuems-common': '1.0', 'base-files': '12', 'cuems-utils': '0.1.0rc17',
             'cloud-guest-utils': '0.33', 'gdisk': '1.0', 'isc-dhcp-client': '4.4',
@@ -81,7 +82,7 @@ def installed(root):
     """What the recipe leaves before the seal: it has keys, an identity and logs."""
     i = Image(root)
     i.write('etc/debian_version', '12.13\n')
-    i.write('etc/cuems/image-release', 'IMAGE_ID=base-test-1\nBUILD_DATE=2026-01-01\n')
+    i.write('etc/cuems/image-release', f'IMAGE_ID={IMAGE_ID}\nBUILD_DATE=2026-01-01\n')
     i.write('etc/hostname', 'buildbox\n')
     i.write('etc/hosts', '127.0.0.1\tlocalhost\n127.0.1.1\tbuildbox\n'
                          '127.0.0.1\tcontroller.local\t# cuems-set-role\n')
@@ -125,6 +126,7 @@ def installed(root):
     i.write('etc/network/interfaces', 'auto lo\niface lo inet loopback\n')
     i.write('etc/network/interfaces.cuems-controller', 'x\n')
     i.write('var/lib/cuems/.admin-bootstrapped', '')
+    i.write('var/lib/cuems/tpm.json', '{"tpm_ek": "%s"}\n' % ('ab' * 32))
     i.write('var/lib/cuems/set-role.switched-off', 'cuems-power-bridge.service\n')
     i.write('var/lib/dhcp/dhclient.bond0.leases', 'lease { fixed-address 10.9.8.7; }\n')
     i.write('var/lib/systemd/random-seed', 'seed')
@@ -135,12 +137,14 @@ def installed(root):
     i.write('var/lib/apt/lists/lock', '')
     (i.root / 'opt/cuems_library/projects').mkdir(parents=True)
     (i.root / 'opt/cuems_library/media').mkdir(parents=True)
-    (i.root / 'boot/efi/EFI/BOOT').mkdir(parents=True)
+    i.write('boot/efi/EFI/BOOT/BOOTX64.EFI', 'loader')
+    i.write('etc/issue.d/cuems-build-box.issue', '256 SHA256:abc root@buildbox (ED25519)\n')
     i.dpkg()
     return i
 
 
 MANIFEST = {
+    'id': IMAGE_ID,
     'generated': [{'path': path, 'writer': 'test'} for path in (
         'etc/cuems/image-release', 'etc/cuems/settings.xml', 'etc/cuems/network_map.xml',
         'etc/cuems/master.ip', 'etc/cuems/master.lock', 'etc/cuems/net-mode.conf',
@@ -184,7 +188,8 @@ def test_seal_removes_every_secret_and_trace(sealed):
                 'etc/avahi/services/cuems.service', 'etc/network/interfaces.cuems-controller',
                 'var/lib/cuems/set-role.switched-off', 'var/lib/dhcp/dhclient.bond0.leases',
                 'var/lib/systemd/random-seed', 'var/log/journal/0123', 'var/log/syslog',
-                'var/lib/apt/lists/deb.example_dists_x'):
+                'var/lib/apt/lists/deb.example_dists_x',
+                'etc/issue.d/cuems-build-box.issue', 'var/lib/cuems/tpm.json'):
         assert not sealed.exists(rel), rel
 
 
@@ -253,8 +258,22 @@ def test_the_command_refuses_the_running_system(capsys):
     assert 'running system' in capsys.readouterr().err
 
 
-def test_the_command_refuses_a_folder_on_the_same_disk_as_the_running_system(image, capsys):
+def test_the_command_refuses_a_folder_on_the_same_disk_as_the_running_system(
+        image, capsys, monkeypatch):
     """A disk to be sealed is mounted: it is another file system."""
+    # Said here, not assumed: where tmp is a file system of its own it would not be.
+    real_stat = os.stat
+    root_device = real_stat('/').st_dev
+    resolved = os.path.realpath(image.root)
+
+    def on_the_root_device(path, *a, **k):
+        found = real_stat(path, *a, **k)
+        if str(path) != resolved:
+            return found
+        values = list(found)
+        values[2] = root_device     # only the device: the inode stays its own
+        return os.stat_result(values)
+    monkeypatch.setattr(seal.os, 'stat', on_the_root_device)
     assert seal.main(['--root', str(image.root)]) == 2
     assert 'same file system' in capsys.readouterr().err
     assert image.exists('etc/ssh/ssh_host_rsa_key')
@@ -699,3 +718,53 @@ def test_seal_removes_the_installs_way_in(image):
     assert not [p for p in (image.root / 'root/recipe').rglob('*') if not p.is_dir()]
     assert not image.exists('etc/cuems-build-box')
     assert image.exists('home/cuems-admin/.ssh/authorized_keys')
+
+
+# --- second review ------------------------------------------------------------
+
+def test_mounts_that_cannot_be_read_refuse_before_anything_changes(image, monkeypatch, capsys):
+    def unreadable(self):
+        raise PermissionError('/proc/self/mountinfo')
+    monkeypatch.setattr(seal.imagetree.Tree, 'mounted_inside', unreadable)
+    monkeypatch.setattr(seal, 'refuse_running_system', lambda root: None)
+    assert seal.main(['--root', str(image.root)]) == 2
+    assert 'nothing changed' in capsys.readouterr().err
+    assert image.exists('etc/ssh/ssh_host_rsa_key')
+
+
+@pytest.mark.parametrize('release', ['IMAGE_ID=base-bookworm-20260101.2\n',
+                                     'IMAGE_ID=base-bookworm-20260101.1x\n', 'IMAGE_ID=\n'])
+def test_the_disk_must_be_the_image_of_the_manifest(sealed, release):
+    sealed.write('etc/cuems/image-release', release)
+    assert any('etc/cuems/image-release' in f and 'IMAGE_ID' in f for f in failures(sealed))
+
+
+def test_a_manifest_without_a_dated_id_passes_no_disk(sealed, monkeypatch):
+    monkeypatch.setitem(MANIFEST, 'id', 'base-test-1')
+    sealed.write('etc/cuems/image-release', 'IMAGE_ID=base-test-1\n')
+    assert any('base-bookworm-<YYYYMMDD>.<n>' in f for f in failures(sealed))
+
+
+def test_a_disk_without_the_removable_loader_is_refused(sealed):
+    (sealed.root / 'boot/efi/EFI/BOOT/BOOTX64.EFI').unlink()
+    assert any('BOOTX64.EFI' in f for f in failures(sealed))
+
+
+@pytest.mark.parametrize('rel', ['etc/x.conf', 'var/lib/cuems/db', 'opt/cuems_library/p.db',
+                                 'root/notes', 'home/cuems-admin/notes',
+                                 'var/log/cuems/x.log', 'var/cache/x', 'var/spool/x',
+                                 'tmp/x', 'boot/efi/notes'])
+def test_a_refused_uuid_is_found_wherever_a_box_keeps_state(sealed, rel):
+    denied = '99999999-8888-4777-8666-555555555555'
+    sealed.write(rel, f'node = {denied.upper()}\n')
+    assert any(rel in f and 'list to refuse' in f for f in failures(sealed))
+
+
+def test_a_disk_with_a_boxs_tpm_identity_is_refused(sealed):
+    sealed.write('var/lib/cuems/tpm.json', '{}\n')
+    assert any('var/lib/cuems/tpm.json' in f for f in failures(sealed))
+
+
+def test_the_build_boxs_fingerprint_left_on_the_login_screen_is_refused(sealed):
+    sealed.write('etc/issue.d/cuems-build-box.issue', '256 SHA256:abc\n')
+    assert any('etc/issue.d/cuems-build-box.issue' in f for f in failures(sealed))
