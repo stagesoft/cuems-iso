@@ -214,6 +214,13 @@ class Box:
             shutil.copy(REPO / 'recipe/templates' / name, stage / 'templates' / name)
         self.write('etc/cuems/net-mode.conf', 'NET_MODE=auto\nAP_ARMED=yes\n')
         (self.root / 'opt/cuems_library/projects').mkdir(parents=True)
+        self.disk(('sda1', 1, 2048), ('sda2', 2, 1050624))
+
+    def disk(self, *partitions):
+        shutil.rmtree(self.root / 'sys', ignore_errors=True)
+        for name, number, start in partitions:
+            self.write(f'sys/class/block/sda/{name}/partition', f'{number}\n')
+            self.write(f'sys/class/block/sda/{name}/start', f'{start}\n')
 
     def write(self, rel, text):
         path = self.root / rel
@@ -231,6 +238,10 @@ class Box:
         line = ' '.join(argv)
         if self.fail and self.fail in line:
             return subprocess.CompletedProcess(argv, 1, '', 'boom')
+        if argv[0] == 'findmnt':
+            return subprocess.CompletedProcess(argv, 0, '/dev/sda2\n', '')
+        if argv[0] == 'lsblk':
+            return subprocess.CompletedProcess(argv, 0, 'sda\n', '')
         if argv[0] == 'dpkg-query' and argv[-1] == 'cuems-common':
             return subprocess.CompletedProcess(argv, 0 if self.installed else 1,
                                                'install ok installed' if self.installed else '', '')
@@ -550,3 +561,112 @@ def test_the_recipe_locks_root_whatever_the_installer_left(setup):
 def test_the_installer_waits_before_it_reboots():
     """Answering the last notice reboots at once, with the install USB still in."""
     assert not any('finish-install/reboot_in_progress' in l for l in active(render()))
+
+
+# --- what the installer does that the text alone does not show -------------------
+
+def partition_lines():
+    """The recipe's partitions, in order, each as its words."""
+    text = re.sub(r'\\\n', ' ', render(root_size_mb=32000))
+    recipe = next(l for l in text.splitlines() if 'partman-auto/expert_recipe string' in l)
+    words = recipe.split('::', 1)[1].split()
+    parts, current = [], []
+    for word in words:
+        if word == '.':
+            parts.append(current)
+            current = []
+        else:
+            current.append(word)
+    return parts
+
+
+def test_the_root_is_not_the_recipes_last_partition():
+    """The installer gives the last partition all the space left, whatever its
+    maximum (partman-auto create_partitions): another one must come after root."""
+    parts = partition_lines()
+    assert len(parts) == 3
+    assert parts[1][:3] == ['32000', '32000', '32000'] and 'mountpoint{' in parts[1]
+    assert parts[2][:4] == ['1', '1', '-1', 'free']
+    assert not any(w.startswith(('mountpoint', 'method', 'format')) for w in parts[2])
+
+
+def late_commands():
+    text = re.sub(r'\\\n', ' ', render())
+    return next(l for l in text.splitlines() if 'preseed/late_command' in l)
+
+
+def spare_command():
+    return re.search(r"in-target sh -c '(r=\$\(findmnt [^']*sfdisk [^']*)'", late_commands()).group(1)
+
+
+def run_spare(tmp_path, partitions, root='vda2'):
+    """The command on a made-up sysfs: {name: (number, start, size)}."""
+    for name, (number, start, size) in partitions.items():
+        folder = tmp_path / 'vda' / name
+        folder.mkdir(parents=True)
+        (folder / 'partition').write_text(f'{number}\n')
+        (folder / 'start').write_text(f'{start}\n')
+        (folder / 'size').write_text(f'{size}\n')
+        (tmp_path / name).symlink_to(folder)
+    script = (f'findmnt() {{ echo /dev/{root}; }}; lsblk() {{ echo vda; }}; '
+              'sfdisk() { echo "sfdisk $*"; }; ' + spare_command().replace('/sys/class/block', str(tmp_path)))
+    return subprocess.run(['sh', '-c', script], capture_output=True, text=True)
+
+
+RECIPE_LAYOUT = {'vda1': (1, 2048, 1048576), 'vda2': (2, 1050624, 62500864),
+                 'vda3': (3, 63551488, 170000000)}
+
+
+def test_the_spare_partition_is_deleted(tmp_path):
+    done = run_spare(tmp_path, RECIPE_LAYOUT)
+    assert done.returncode == 0 and done.stdout.strip() == 'sfdisk --no-reread --delete /dev/vda 3'
+
+
+@pytest.mark.parametrize('changes', [
+    {'vda3': (3, 200000000, 1000)},                       # not what follows the root: data
+    {'vda3': (3, 4096, 1000)},                            # before the root
+    {'vda4': (4, 233000000, 1000)},                       # more partitions than the recipe makes
+    {'vda3': None},                                       # no third partition
+])
+def test_nothing_is_deleted_on_any_other_layout(tmp_path, changes):
+    layout = {k: v for k, v in dict(RECIPE_LAYOUT, **changes).items() if v}
+    done = run_spare(tmp_path, layout)
+    assert done.returncode != 0 and 'sfdisk' not in done.stdout
+
+
+def test_nothing_is_deleted_when_the_root_is_not_the_second_partition(tmp_path):
+    done = run_spare(tmp_path, RECIPE_LAYOUT, root='vda3')
+    assert done.returncode != 0 and 'sfdisk' not in done.stdout
+
+
+def test_a_spare_left_behind_is_said_by_the_installer():
+    """The installer reports the late commands' LAST status only."""
+    assert late_commands().rstrip().endswith('sfdisk --no-reread --delete "/dev/$k" 3\'')
+
+
+def test_old_boot_loaders_are_taken_off_the_efi_partition(tmp_path):
+    """The installer does not format an EFI partition that has a file system, so
+    another system's loader stays on it, and a box booted that one."""
+    command = re.search(r"in-target sh -c '(find /boot/efi/EFI [^']*)'", late_commands()).group(1)
+    for name in ('BOOT', 'debian', 'ubuntu', 'Microsoft', 'old system'):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / 'grubx64.efi').write_text('x')
+    (tmp_path / 'stray.efi').write_text('x')
+    subprocess.run(['sh', '-c', command.replace('/boot/efi/EFI', str(tmp_path))], check=True)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['BOOT', 'debian']
+
+
+def test_a_box_with_a_partition_after_the_root_is_refused(setup):
+    """The first boot grows the root to the end of the disk: nothing may follow it."""
+    box, data = setup
+    box.disk(('sda1', 1, 2048), ('sda2', 2, 1050624), ('sda3', 3, 63551488))
+    with pytest.raises(onbox.Refused, match='after the root'):
+        go(box, data)
+    assert not any('apt-get' in c for c in box.commands)
+
+
+def test_a_disk_that_cannot_be_read_refuses_the_box(setup):
+    box, data = setup
+    shutil.rmtree(box.root / 'sys')
+    with pytest.raises(onbox.Refused, match='after the root'):
+        go(box, data)

@@ -59,6 +59,24 @@ def sources(snapshot):
             f'bookworm-security {parts}\n')
 
 
+def partitions_after_root(root, run):
+    """Why there is, or may be, a partition after the root; nothing when there is none."""
+    def said(argv):
+        done = run(argv, capture_output=True)
+        return (done.stdout or '').strip() if done.returncode == 0 else ''
+    device = said(['findmnt', '-no', 'SOURCE', '/'])
+    disk = said(['lsblk', '-no', 'PKNAME', device]) if device else ''
+    base = root / 'sys/class/block'
+    try:
+        mine = int((base / disk / device.rsplit('/', 1)[-1] / 'start').read_text())
+        starts = [int(p.read_text()) for p in (base / disk).glob('*/start')]
+    except (OSError, ValueError):
+        return 'cannot tell what comes after the root'
+    if not disk or any(start > mine for start in starts):
+        return 'there is a partition after the root'
+    return ''
+
+
 def check_fresh(root, run, token):
     """Everything that can say no is asked before the first change."""
     mark = root / manifest.TOKEN_FILE
@@ -72,6 +90,10 @@ def check_fresh(root, run, token):
     if done.returncode == 0 and 'ok installed' in (done.stdout or ''):
         raise Refused('cuems-common is already installed: this is not a fresh box. An image '
                       'is installed from zero')
+    why = partitions_after_root(root, run)
+    if why:
+        raise Refused(f'{why}: the first boot grows the root to the end of the disk, so no '
+                      'partition may come after the root')
     for part in ('projects', 'media'):
         folder = root / 'opt/cuems_library' / part
         if folder.is_dir() and any(folder.iterdir()):

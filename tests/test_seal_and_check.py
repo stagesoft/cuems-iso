@@ -776,3 +776,40 @@ def test_an_old_password_in_the_account_backup_is_refused(sealed):
     sealed.write('etc/shadow-', 'root:$y$j9T$typedAtTheInstaller:1::::::\n')
     found = [f for f in failures(sealed) if 'etc/shadow-' in f]
     assert found and 'typedAtTheInstaller' not in found[0]
+
+
+def test_another_systems_loader_on_the_efi_partition_is_refused(sealed):
+    sealed.write('boot/efi/EFI/ubuntu/shimx64.efi', 'old')
+    assert any('boot/efi/EFI/ubuntu' in f for f in failures(sealed))
+
+
+def test_debians_own_loader_folders_pass(sealed):
+    sealed.write('boot/efi/EFI/debian/grub.cfg', 'cfg')
+    sealed.write('boot/efi/EFI/BOOT/fbx64.efi', 'x')
+    assert failures(sealed) == []
+
+
+@pytest.mark.parametrize('rel', ['usr/share/mime/magic', 'usr/share/mime/mime.cache'])
+def test_the_mime_database_naming_a_key_header_is_not_a_key(sealed, rel):
+    """It holds the first line of a PGP key, to tell what a file is."""
+    sealed.write(rel, 'x\n-----BEGIN PGP ' + 'PRIVATE KEY BLOCK-----\nmore\n')
+    assert failures(sealed) == []
+
+
+def test_a_real_key_elsewhere_under_the_mime_folder_is_still_found(sealed):
+    sealed.write('usr/share/mime/packages/x.xml', PRIVATE_KEY)
+    assert any('usr/share/mime/packages/x.xml' in f for f in failures(sealed))
+
+
+def test_base_files_man_link_passes_and_any_other_does_not(sealed):
+    sealed.link('usr/local/man', 'share/man')
+    assert failures(sealed) == []
+    (sealed.root / 'usr/local/man').unlink()
+    sealed.link('usr/local/man', '/root')
+    assert any('usr/local/man' in f for f in failures(sealed))
+
+
+@pytest.mark.parametrize('rel', ['usr/share/mime/magic', 'usr/share/mime/mime.cache'])
+def test_any_other_key_in_those_two_files_is_still_found(sealed, rel):
+    sealed.write(rel, '-----BEGIN PGP ' + 'PRIVATE KEY BLOCK-----\n' + PRIVATE_KEY)
+    assert any(rel in f and 'private key' in f for f in failures(sealed))

@@ -49,6 +49,13 @@ NO_SHELL = ('nologin', 'false', 'sync')
 BRIDGE_CONF = 'etc/cuems/power-bridge.conf'
 BRIDGE_DEFAULT = 'usr/share/cuems/power-bridge.conf.default'
 COMPILERS = re.compile(r'^(?:[\w.+-]+-linux-gnu-)?(?:gcc|g\+\+|clang|clang\+\+|tcc)(?:-\d+)?$')
+# The file-type database: it holds the first line of a key, to recognise one.
+NAMES_A_KEY_HEADER = ('usr/share/mime/magic', 'usr/share/mime/mime.cache')
+KEY_HEADER_BY_NATURE = '-----BEGIN PGP ' + 'PRIVATE KEY BLOCK-----'
+# Links that a package's own install script makes, which no package lists.
+MADE_BY_PACKAGES = {'usr/local/man': 'share/man'}
+# The only folders of boot loaders a disk to capture may hold.
+EFI_FOLDERS = ('boot', 'debian')
 # Where a uuid from the list to refuse is looked for.
 STATE_TREES = ('etc', 'home', 'root', 'opt', 'var', 'tmp', 'srv', 'usr/local', imagetree.EFI)
 # Where every file must be a package's or the manifest's.
@@ -180,7 +187,8 @@ def check_keys(disk, report, org_key):
             continue
         if not rel.startswith(always) and disk.is_owned(rel):
             continue
-        if next(disk.search(rel, PRIVATE_KEY), None):
+        expected = KEY_HEADER_BY_NATURE if rel in NAMES_A_KEY_HEADER else None
+        if any(found != expected for found in disk.search(rel, PRIVATE_KEY)):
             report.fail('secret', rel, 'holds a private key')
     for rel, _ in disk.under('etc/ssl/private', 'etc/letsencrypt'):
         report.fail('secret', rel, 'a file under ssl/private or letsencrypt')
@@ -309,6 +317,9 @@ def check_ownership(disk, report):
             continue
         if disk.is_owned(rel) or disk.is_listed(rel):
             continue
+        if rel in MADE_BY_PACKAGES and stat.S_ISLNK(info.st_mode) \
+                and os.readlink(disk.tree.path(rel)) == MADE_BY_PACKAGES[rel]:
+            continue
         report.fail('ownership', rel, 'no package owns it and the manifest does not name it')
     states = disk.tree.packages()
     if not states:
@@ -351,6 +362,10 @@ def check_ready(disk, report):
             report.fail('ready', rel, 'left by a first boot: this disk was booted after sealing')
     if tree.exists('var/lib/cuems/tpm.json'):
         report.fail('ready', 'var/lib/cuems/tpm.json', "one box's TPM identity")
+    for name in tree.children(f'{imagetree.EFI}/EFI'):
+        if name.lower() not in EFI_FOLDERS:
+            report.fail('ready', f'{imagetree.EFI}/EFI/{name}',
+                        "not Debian's: another system's boot loader goes to every box with it")
     if tree.exists('etc/issue.d/cuems-build-box.issue'):
         report.fail('ready', 'etc/issue.d/cuems-build-box.issue',
                     "the build box's key fingerprint")

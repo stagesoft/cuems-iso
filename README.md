@@ -52,6 +52,11 @@ The first line drops what an earlier build at that address left. At the second,
 answer `yes` only if they are the same. The seal removes the line from the
 screen. (UNTESTED on a box.)
 
+**At the installer's partitioner**, if it shows its menu instead of asking for the
+disk (the USB stick counts as a second disk): `Guided partitioning`, then
+**Guided, use entire disk** (never "largest continuous free space"), then the
+box's disk.
+
 **It runs only on the box made for this build**: the installer left the token in
 `/etc/cuems-build-box`, and the box side refuses a box without it (a mistyped
 address would otherwise reach any fresh Debian 12).

@@ -35,6 +35,12 @@ d-i passwd/make-user boolean false
 
 # UEFI, an EFI partition and one ext4 root of a fixed size smaller than the
 # disk (the first boot grows it); no swap.
+# The third partition is a spare, deleted at the end: the installer gives the
+# recipe's LAST partition all the space left, whatever its maximum. Without it the
+# root took the whole disk.
+# It is deleted only when it is exactly the recipe's: the third of three, starting
+# where the root (the second) ends. That command is the LAST one on purpose: the
+# installer says that the late commands failed only by the last one's status.
 d-i partman-efi/non_efi_system boolean true
 d-i partman-auto/method string regular
 d-i partman-partitioning/choose_label select gpt
@@ -44,7 +50,8 @@ d-i partman-auto/expert_recipe string cuems ::            \
     @@ROOT_MB@@ @@ROOT_MB@@ @@ROOT_MB@@ ext4              \
         method{ format } format{ }                        \
         use_filesystem{ } filesystem{ ext4 }              \
-        mountpoint{ / } .
+        mountpoint{ / } .                                 \
+    1 1 -1 free $iflabel{ gpt } .
 d-i partman-auto/choose_recipe select cuems
 d-i partman-basicfilesystems/no_swap boolean false
 
@@ -54,17 +61,22 @@ d-i pkgsel/upgrade select none
 d-i base-installer/initramfs-tools/driver-policy select most
 popularity-contest popularity-contest/participate boolean false
 
+# An EFI partition that already has a file system is NOT formatted (partman-efi
+# keeps it on purpose), so whatever loaders it had stay: the last commands below
+# keep only Debian's own folders.
 # The loader also at the removable path (EFI/BOOT/BOOTX64.EFI), so that another
 # box boots the disk with no entry in its firmware.
 d-i grub-installer/force-efi-extra-removable boolean true
 d-i grub-installer/only_debian boolean true
 
 d-i preseed/late_command string                                          \
+    in-target sh -c 'find /boot/efi/EFI -mindepth 1 -maxdepth 1 ! -iname debian ! -iname BOOT -exec rm -rf {} +' ; \
     in-target mkdir -p -m 0700 /root/.ssh ;                              \
     in-target sh -c 'echo "@@ORG_KEY@@" > /root/.ssh/authorized_keys' ;   \
     in-target chmod 0600 /root/.ssh/authorized_keys ;                    \
     in-target sh -c 'echo "@@TOKEN@@" > /etc/cuems-build-box' ;         \
-    in-target sh -c 'mkdir -p /etc/issue.d ; ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub > /etc/issue.d/cuems-build-box.issue'
+    in-target sh -c 'mkdir -p /etc/issue.d ; ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub > /etc/issue.d/cuems-build-box.issue' ; \
+    in-target sh -c 'r=$(findmnt -no SOURCE /) && k=$(lsblk -no PKNAME "$r") && s=/sys/class/block && a=$s/${r##*/} && [ "$(cat $a/partition)" = 2 ] && [ "$(ls $s/$k/*/partition | wc -l)" = 3 ] && p=$(grep -lx 3 $s/$k/*/partition) && p=${p%/partition} && gap=$(($(cat $p/start) - $(cat $a/start) - $(cat $a/size))) && [ $gap -ge 0 ] && [ $gap -lt 4096 ] && sfdisk --no-reread --delete "/dev/$k" 3'
 
 # No answer to finish-install/reboot_in_progress: the installer stops at its last
 # notice, so that whoever is at the box can take the USB out before the reboot.
