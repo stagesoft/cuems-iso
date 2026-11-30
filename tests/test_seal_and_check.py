@@ -111,6 +111,8 @@ def installed(root):
     i.write('etc/cuems/ssh/cuems-org.pub', ORG_KEY + '\n', owned=True)
     i.write('home/cuems-admin/.ssh/authorized_keys', ORG_KEY + '\n')
     i.write('home/cuems-admin/.bash_history', 'ssh somewhere\n')
+    # sudo leaves this the first time a member of the sudo group uses it.
+    i.write('home/cuems-admin/.sudo_as_admin_successful', '')
     i.write('root/.bash_history', 'passwd\n')
     i.write('root/.bashrc', '# from base-files\n')
     i.write('etc/cuems/settings.xml', '<s><uuid>11111111-2222-4333-8444-555555555555</uuid></s>\n')
@@ -185,6 +187,7 @@ def test_seal_removes_every_secret_and_trace(sealed):
                 'etc/ssl/certs/apache-selfsigned.crt', 'etc/ssl/private/apache-selfsigned.key',
                 'etc/ssl/private/ssl-cert-snakeoil.key', 'etc/cuems/power-bridge.key',
                 'etc/cuems/power-bridge.key.pub', 'home/cuems-admin/.bash_history',
+                'home/cuems-admin/.sudo_as_admin_successful',
                 'root/.bash_history', 'etc/cuems/default_mappings.xml',
                 'etc/avahi/services/cuems.service', 'etc/network/interfaces.cuems-controller',
                 'var/lib/cuems/set-role.switched-off', 'var/lib/dhcp/dhclient.bond0.leases',

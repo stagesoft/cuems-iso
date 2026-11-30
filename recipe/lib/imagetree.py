@@ -27,7 +27,9 @@ EFI = 'boot/efi'
 # The cuems-utils release whose settings template the recipe carries.
 TEMPLATE_UTILS = '0.1.0rc17'
 HISTORY = re.compile(r'^\.(bash|zsh|python|sqlite|mysql|psql|node_repl)_history$'
-                     r'|^\.lesshst$|^\.viminfo$|^\.wget-hsts$')
+                     r'|^\.lesshst$|^\.viminfo$|^\.wget-hsts$'
+                     # sudo's note that someone of the sudo group has used it.
+                     r'|^\.sudo_as_admin_successful$')
 
 
 class Escapes(Exception):
