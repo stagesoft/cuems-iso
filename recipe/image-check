@@ -235,6 +235,10 @@ def check_accounts(disk, report):
             report.fail('account', 'etc/shadow', f'{name} has a password hash')
         if not secret:
             report.fail('account', 'etc/shadow', f'{name} needs no password at all')
+    for line in meaningful_lines(tree.read('etc/shadow-')):
+        name, _, rest = line.partition(':')
+        if name not in PASSWORD_ACCOUNTS and rest.split(':')[0].lstrip('!*'):
+            report.fail('account', 'etc/shadow-', f'{name} had a password hash: it is still here')
     for rel, _ in disk.under('etc/sudoers', 'etc/sudoers.d'):
         joined = (tree.read(rel) or '').replace('\\\n', ' ')
         for line in meaningful_lines(joined):

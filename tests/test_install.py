@@ -372,7 +372,7 @@ def test_one_root_of_a_fixed_size_no_swap_and_the_removable_loader():
 def test_only_the_org_key_gets_in_and_there_is_no_user_or_password():
     text = render()
     assert 'passwd/make-user boolean false' in text
-    assert re.search(r'passwd/root-password-crypted password !\n', text)
+    assert re.search(r'passwd/root-password-crypted password \*\n', text)
     assert 'tasksel tasksel/first multiselect\n' in text
 
 
@@ -529,3 +529,24 @@ def test_the_login_screen_shows_the_key_to_compare_at_the_first_contact():
 def test_no_disc_stays_in_the_package_sources():
     """Installed from a DVD, a cdrom entry would make every apt update ask for it."""
     assert 'd-i apt-setup/disable-cdrom-entries boolean true' in active(render())
+
+
+def test_the_installer_will_not_ask_for_a_root_password():
+    """user-setup-ask takes an empty value or "!" as nothing preseeded, and asks
+    for a password (seen on a box). Any other value is used as it is; "*" locks."""
+    line = next(l for l in active(render()) if 'passwd/root-password-crypted' in l)
+    assert line.split()[-1] not in ('password', '!')
+    assert line.split()[-1].startswith('*')
+
+
+def test_the_recipe_locks_root_whatever_the_installer_left(setup):
+    box, data = setup
+    go(box, data)
+    commands = [' '.join(c) for c in box.commands]
+    lock = commands.index('usermod -p * root')
+    assert lock < next(i for i, c in enumerate(commands) if c.startswith('apt-get'))
+
+
+def test_the_installer_waits_before_it_reboots():
+    """Answering the last notice reboots at once, with the install USB still in."""
+    assert not any('finish-install/reboot_in_progress' in l for l in active(render()))

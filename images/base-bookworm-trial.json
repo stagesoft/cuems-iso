@@ -42,9 +42,9 @@
     },
     {
       "package": "cuems-common",
-      "version": "1.3.0-27~base2",
-      "file": "cuems-common_1.3.0-27~base2_all.deb",
-      "sha256": "bfd6ca89411631484547ca98eb4780f321cf350352e4b64423fe83e501f11581",
+      "version": "1.3.0-27~base3",
+      "file": "cuems-common_1.3.0-27~base3_all.deb",
+      "sha256": "fe52cd059e1688a1bfb0ec536e793f79993ce9aac614eeac6d1f38b036292b46",
       "from": "trial",
       "note": "the base-image work is not released; the released cuems-common cannot make an image"
     },

@@ -86,6 +86,7 @@ def installed(root):
     i.write('etc/hostname', 'buildbox\n')
     i.write('etc/hosts', '127.0.0.1\tlocalhost\n127.0.1.1\tbuildbox\n'
                          '127.0.0.1\tcontroller.local\t# cuems-set-role\n')
+    i.write('etc/shadow-', 'root:$y$j9T$typedAtTheInstaller:1::::::\n')
     i.write('etc/passwd', 'root:x:0:0::/root:/bin/bash\n'
                           'sync:x:4:65534::/bin:/bin/sync\n'
                           'cuems:x:994:994::/var/lib/cuems:/usr/sbin/nologin\n'
@@ -189,7 +190,8 @@ def test_seal_removes_every_secret_and_trace(sealed):
                 'var/lib/cuems/set-role.switched-off', 'var/lib/dhcp/dhclient.bond0.leases',
                 'var/lib/systemd/random-seed', 'var/log/journal/0123', 'var/log/syslog',
                 'var/lib/apt/lists/deb.example_dists_x',
-                'etc/issue.d/cuems-build-box.issue', 'var/lib/cuems/tpm.json'):
+                'etc/issue.d/cuems-build-box.issue', 'var/lib/cuems/tpm.json', 'etc/shadow-',
+                'etc/gshadow-'):
         assert not sealed.exists(rel), rel
 
 
@@ -768,3 +770,9 @@ def test_a_disk_with_a_boxs_tpm_identity_is_refused(sealed):
 def test_the_build_boxs_fingerprint_left_on_the_login_screen_is_refused(sealed):
     sealed.write('etc/issue.d/cuems-build-box.issue', '256 SHA256:abc\n')
     assert any('etc/issue.d/cuems-build-box.issue' in f for f in failures(sealed))
+
+
+def test_an_old_password_in_the_account_backup_is_refused(sealed):
+    sealed.write('etc/shadow-', 'root:$y$j9T$typedAtTheInstaller:1::::::\n')
+    found = [f for f in failures(sealed) if 'etc/shadow-' in f]
+    assert found and 'typedAtTheInstaller' not in found[0]

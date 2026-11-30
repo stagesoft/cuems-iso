@@ -27,8 +27,10 @@ d-i apt-setup/disable-cdrom-entries boolean true
 
 # No password anywhere, no user: the way in is the organisation's key, as root,
 # until cuems-common closes it and makes cuems-admin.
+# "*" locks the password. Not "!": the installer reads that as no answer and asks
+# for a password.
 d-i passwd/root-login boolean true
-d-i passwd/root-password-crypted password !
+d-i passwd/root-password-crypted password *
 d-i passwd/make-user boolean false
 
 # UEFI, an EFI partition and one ext4 root of a fixed size smaller than the
@@ -64,4 +66,5 @@ d-i preseed/late_command string                                          \
     in-target sh -c 'echo "@@TOKEN@@" > /etc/cuems-build-box' ;         \
     in-target sh -c 'mkdir -p /etc/issue.d ; ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub > /etc/issue.d/cuems-build-box.issue'
 
-d-i finish-install/reboot_in_progress note
+# No answer to finish-install/reboot_in_progress: the installer stops at its last
+# notice, so that whoever is at the box can take the USB out before the reboot.

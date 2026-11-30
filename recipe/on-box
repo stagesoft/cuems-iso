@@ -89,6 +89,8 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
                          f'{(getattr(done, "stderr", "") or "").strip()[-500:]}')
 
     check_fresh(root, run, token)
+    # Whatever the installer left (it asked for a password once): root has none.
+    must(['usermod', '-p', '*', 'root'])
 
     today = today or datetime.date.today().isoformat()
     write(root, 'etc/cuems/image-release',

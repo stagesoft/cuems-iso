@@ -50,6 +50,8 @@ REMOVE = [
     ('root/.ssh', lambda n: n in ('authorized_keys', 'known_hosts')),
     # The mark by which the install knew its build box.
     ('etc', lambda n: n == 'cuems-build-box'),
+    # The account files as they were before the last change: an old password stays there.
+    ('etc', lambda n: n in ('shadow-', 'gshadow-')),
     # The build box's key fingerprint on its login screen.
     ('etc/issue.d', lambda n: n == 'cuems-build-box.issue'),
 ]
