@@ -129,6 +129,9 @@ def installed(root):
     i.write('etc/network/interfaces', 'auto lo\niface lo inet loopback\n')
     i.write('etc/network/interfaces.cuems-controller', 'x\n')
     i.write('var/lib/cuems/.admin-bootstrapped', '')
+    # Made while the recipe installs, on the build box's graphics.
+    i.write('var/lib/cuems/.cache/mesa_shader_cache/index', 'shaders')
+    i.write('var/lib/cuems/.cache/mesa_shader_cache/0d/entry', 'shaders')
     i.write('var/lib/cuems/tpm.json', '{"tpm_ek": "%s"}\n' % ('ab' * 32))
     i.write('var/lib/cuems/set-role.switched-off', 'cuems-power-bridge.service\n')
     i.write('var/lib/dhcp/dhclient.bond0.leases', 'lease { fixed-address 10.9.8.7; }\n')
@@ -194,7 +197,7 @@ def test_seal_removes_every_secret_and_trace(sealed):
                 'var/lib/systemd/random-seed', 'var/log/journal/0123', 'var/log/syslog',
                 'var/lib/apt/lists/deb.example_dists_x',
                 'etc/issue.d/cuems-build-box.issue', 'var/lib/cuems/tpm.json', 'etc/shadow-',
-                'etc/gshadow-'):
+                'etc/gshadow-', 'var/lib/cuems/.cache/mesa_shader_cache'):
         assert not sealed.exists(rel), rel
 
 
@@ -205,6 +208,8 @@ def test_seal_keeps_what_the_box_needs(sealed):
                 'etc/network/interfaces', 'var/lib/apt/lists/lock'):
         assert sealed.exists(rel), rel
     assert (sealed.root / 'var/log/journal').is_dir()
+    # emptied, not removed: it keeps its owner
+    assert (sealed.root / 'var/lib/cuems/.cache').is_dir()
     assert (sealed.root / 'opt/cuems_library/projects').is_dir()
 
 
@@ -302,7 +307,8 @@ def intact(outside):
 
 
 @pytest.mark.parametrize('rel', ['etc/ssh', 'var/log', 'var/lib/apt/lists', 'home/cuems-admin',
-                                 'etc/cuems', 'var/lib/dhcp', 'etc/ssl/private'])
+                                 'etc/cuems', 'var/lib/dhcp', 'etc/ssl/private',
+                                 'var/lib/cuems/.cache'])
 def test_a_directory_that_links_outside_is_not_followed(image, outside, rel):
     import shutil
     shutil.rmtree(image.root / rel)
@@ -409,6 +415,8 @@ PLANTS = {
         lambda i: i.write('var/lib/cuems/firstboot.state', '{}'), 'firstboot.state'),
     'a seed left on the efi partition': (
         lambda i: i.write('boot/efi/cuems-seed.txt', 'x'), 'cuems-seed'),
+    'a cache of the service account': (
+        lambda i: i.write('var/lib/cuems/.cache/mesa_shader_cache/index', 'x'), '.cache'),
     'a separate var': (
         lambda i: i.write('etc/fstab', i.read('etc/fstab') + 'UUID=c /var ext4 defaults 0 2\n'), '/var'),
 }

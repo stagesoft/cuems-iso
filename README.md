@@ -101,7 +101,8 @@ a box.
 
 Removes what no two boxes may share (SSH host keys, TLS keys and certificate,
 power-bridge key, machine-id, DHCP leases, random seed, logs, journals,
-histories, package lists), writes `settings.xml` and `network_map.xml` with
+histories, package lists, the service account's cache in
+`/var/lib/cuems/.cache`), writes `settings.xml` and `network_map.xml` with
 placeholders from `recipe/templates/`, sets the host name to `localhost`, and
 **creates the file that arms the first boot, last**.
 

@@ -362,6 +362,9 @@ def check_ready(disk, report):
             report.fail('ready', rel, 'left by a first boot: this disk was booted after sealing')
     if tree.exists('var/lib/cuems/tpm.json'):
         report.fail('ready', 'var/lib/cuems/tpm.json', "one box's TPM identity")
+    # Empty folders may stay: seal keeps the cache folder, with its owner.
+    if any(not stat.S_ISDIR(info.st_mode) for _, info in tree.walk('var/lib/cuems/.cache')):
+        report.fail('ready', 'var/lib/cuems/.cache', "the build box's cache: seal empties it")
     for name in tree.children(f'{imagetree.EFI}/EFI'):
         if name.lower() not in EFI_FOLDERS:
             report.fail('ready', f'{imagetree.EFI}/EFI/{name}',

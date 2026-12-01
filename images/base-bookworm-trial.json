@@ -44,9 +44,9 @@
     },
     {
       "package": "cuems-common",
-      "version": "1.3.0-27~base5",
-      "file": "cuems-common_1.3.0-27~base5_all.deb",
-      "sha256": "08eb77d7116b052a4f619a984cbbecd8dd9cbd9d01e4d235cf28b6a891d98a04",
+      "version": "1.3.0-28~base1",
+      "file": "cuems-common_1.3.0-28~base1_all.deb",
+      "sha256": "4e1e7c333657e6e31478efae4591a33b651e51a5993e2af9e1a77bc5849f979e",
       "from": "trial",
       "note": "the base-image work is not released; the released cuems-common cannot make an image"
     },
@@ -325,7 +325,7 @@
       "cron": "3.0pl1-162",
       "cron-daemon-common": "3.0pl1-162",
       "cuems-audioplayer": "0.0.3-12",
-      "cuems-common": "1.3.0-27~base5",
+      "cuems-common": "1.3.0-28~base1",
       "cuems-dmxplayer": "0.0.0-7",
       "cuems-editor": "0.1.0rc1-7",
       "cuems-engine": "0.1.0rc6-5",

@@ -63,7 +63,10 @@ REMOVE = [
 EMPTY = [('var/lib/apt/lists', ('lock', 'partial', 'auxfiles')),
          ('var/cache/apt/archives', ('lock', 'partial')), ('var/tmp', ()), ('tmp', ()),
          # What recipe/install copied to the box, and its log.
-         ('root/recipe', ())]
+         ('root/recipe', ()),
+         # The service account's cache: made while the install runs, for the build
+         # box's graphics. Emptied, so the folder keeps its owner.
+         ('var/lib/cuems/.cache', ())]
 # Under var/log every file goes and every directory stays (packages made them,
 # with their owners, and their services expect them), except the journal's one
 # directory per machine.
