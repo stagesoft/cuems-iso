@@ -197,12 +197,16 @@ def test_a_dry_run_runs_nothing(tmp_path, capsys, monkeypatch):
 
 # --- the box side ------------------------------------------------------------------------
 
+BOOT_SCREEN_CFG = 'etc/default/grub.d/cuems-boot-screen.cfg'
+
+
 class Box:
     def __init__(self, root, manifest):
         self.root = pathlib.Path(root)
         self.commands = []
         self.installed = False
         self.fail = None
+        self.theme_in_packages = True
         self.write('etc/debian_version', '12.9\n')
         self.write('etc/cuems-build-box', TOKEN + '\n')
         stage = self.root / 'root/recipe'
@@ -248,6 +252,10 @@ class Box:
         if argv[:2] == ['apt-get', 'install'] or ('apt-get' in argv and 'install' in argv):
             self.installed = True
             self.at_install = {'image-release': self.exists('etc/cuems/image-release')}
+            if self.theme_in_packages:
+                self.write('usr/share/plymouth/themes/formitgo/formitgo.plymouth', '[Plymouth Theme]\n')
+        if argv[0] == 'update-grub':
+            self.at_grub = self.exists(BOOT_SCREEN_CFG)
         if argv[0] == 'cuems-set-role':
             self.at_role = self.read('etc/cuems/settings.xml')
         return subprocess.CompletedProcess(argv, 0, '', '')
@@ -345,6 +353,60 @@ def test_a_failed_command_stops_there(setup):
     with pytest.raises(onbox.Failed, match='apt-get'):
         go(box, data)
     assert not any(c[0] == 'cuems-set-role' for c in box.commands)
+
+
+# --- the boot screen ---------------------------------------------------------------
+
+def test_the_shipped_package_list_holds_everything_the_manifest_asks_for():
+    """image-check compares a disk with the list: a package asked for and not
+    listed makes every install look wrong."""
+    data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
+    assert set(data['debian']) - set(data['packages']) == set()
+    for entry in data['local']:
+        assert data['packages'].get(entry['package']) == entry['version'], entry['package']
+
+
+def test_the_shipped_manifest_installs_what_draws_the_boot_screen():
+    """--no-install-recommends: the part that draws text has to be named too."""
+    data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
+    assert {'plymouth', 'plymouth-label'} <= set(data['debian'])
+
+
+def test_the_boot_screen_is_chosen_and_the_boot_files_are_made_again(setup):
+    """No package chooses it: an upgrade must change nothing on a box."""
+    box, data = setup
+    go(box, data)
+    select = box.index('plymouth-set-default-theme formitgo')
+    initramfs = box.index('update-initramfs -u -k all')
+    assert box.index('apt-get -y') < select < initramfs < box.index('update-grub')
+    assert box.at_grub, 'grub.cfg was made before the kernel line was there'
+
+
+def test_splash_is_added_to_the_kernel_line_and_nothing_there_is_lost(setup, tmp_path):
+    box, data = setup
+    go(box, data)
+    script = (f'GRUB_CMDLINE_LINUX_DEFAULT="quiet other=1"; . "{box.root / BOOT_SCREEN_CFG}"; '
+              'printf %s "$GRUB_CMDLINE_LINUX_DEFAULT"')
+    done = subprocess.run(['sh', '-ec', script], capture_output=True, text=True, check=True)
+    assert done.stdout == 'quiet other=1 splash'
+
+
+def test_packages_without_the_boot_screen_fail_the_install(setup):
+    """Or the box would boot with Debian's own screen, and nobody would be told."""
+    box, data = setup
+    box.theme_in_packages = False
+    with pytest.raises(onbox.Failed, match='boot screen'):
+        go(box, data)
+    assert not any(c[0] in ('plymouth-set-default-theme', 'update-grub') for c in box.commands)
+    assert not box.exists(BOOT_SCREEN_CFG)
+
+
+@pytest.mark.parametrize('command', ['plymouth-set-default-theme', 'update-initramfs', 'update-grub'])
+def test_a_boot_screen_command_that_fails_is_not_passed_over(setup, command):
+    box, data = setup
+    box.fail = command
+    with pytest.raises(onbox.Failed, match=command):
+        go(box, data)
 
 
 # --- the preseed -----------------------------------------------------------------------

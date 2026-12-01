@@ -27,6 +27,9 @@ sys.path.append(str(HERE / 'lib'))
 import manifest  # noqa: E402
 
 STAGE = 'root/recipe'
+# The boot and shutdown screen. cuems-common brings it and chooses it in no script,
+# so that an upgrade changes nothing on a box: an image chooses it here.
+THEME = 'formitgo'
 # Started by the packages' install scripts; stopped so that the disk is left quiet.
 STOP = ('cuems-controller.target', 'cuems-node.target', 'cuems-videocomposer.service',
         'cuems-editor.service', 'cuems-power-bridge.service', 'olad.service')
@@ -100,6 +103,19 @@ def check_fresh(root, run, token):
             raise Refused(f'the library holds {part}: this is a box in use')
 
 
+def boot_screen(root, must):
+    """Choose the theme, put "splash" on the kernel line, make the boot files again."""
+    theme = f'usr/share/plymouth/themes/{THEME}/{THEME}.plymouth'
+    if not (root / theme).is_file():
+        raise Failed(f'/{theme} is not there after the install: these packages hold no boot screen')
+    # Added to whatever the line says; the recovery entry of cuems-common takes it off.
+    write(root, 'etc/default/grub.d/cuems-boot-screen.cfg',
+          'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT splash"\n')
+    must(['plymouth-set-default-theme', THEME])
+    must(['update-initramfs', '-u', '-k', 'all'])
+    must(['update-grub'])
+
+
 def install(root, data, trial, commit, token, run=run_command, today=None):
     root = pathlib.Path(root)
 
@@ -149,6 +165,7 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
         raise Failed('/etc/cuems/net-mode.conf is missing after the install')
     lines = [l for l in conf.read_text().splitlines() if not l.startswith('AP_ARMED=')]
     conf.write_text('\n'.join(lines + ['AP_ARMED=no']) + '\n')
+    boot_screen(root, must)
 
     for unit in STOP:
         run(['systemctl', 'stop', unit])

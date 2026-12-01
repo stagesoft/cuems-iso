@@ -35,8 +35,15 @@ It checks every local package against the checksum in the manifest, copies them
 with the box side (`recipe/on-box`) and runs that once, as root, on one
 connection: installing cuems-common replaces the box's SSH host keys and closes
 root login. The box side installs everything in one apt run, sets the born state
-(`cuems-set-role controller`, access point not armed, cuems-nodeconf off) and
-stops the services. It does not change the running network, reboot, arm the
+(`cuems-set-role controller`, access point not armed, cuems-nodeconf off),
+chooses the boot and shutdown screen and stops the services. For the screen it
+selects the Plymouth theme `formitgo` (cuems-common brings it and selects it in no
+package script), adds `splash` to the kernel line in
+`/etc/default/grub.d/cuems-boot-screen.cfg` (the recovery entry takes it off
+again), and runs `update-initramfs -u -k all` and `update-grub`. Packages that
+hold no such theme make the install fail.
+
+It does not change the running network, reboot, arm the
 first boot or apply platform settings. **Do not reboot the box afterwards.**
 
 **First contact with the box.** The workstation does not know the new box's SSH
