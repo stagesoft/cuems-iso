@@ -44,11 +44,11 @@
     },
     {
       "package": "cuems-common",
-      "version": "1.3.0-28",
-      "file": "cuems-common_1.3.0-28_all.deb",
-      "sha256": "0ae9e08c56bd0c370ef8ae9f859659dc6e0c7e3e31ac779ace8931acf1d396f2",
+      "version": "1.3.0-29",
+      "file": "cuems-common_1.3.0-29_all.deb",
+      "sha256": "a76fd220fbc21300d8b58071a0affaddff37669250ab1f210a7a7915374c2fc2",
       "from": "testing",
-      "note": "1.3.0-28 is the first release that can make an image; testing until the test2/test3 round and Ion's approval"
+      "note": "1.3.0-29 is the first release that can make an image (28 + web name, certificate and ssh jump fixes); testing until the test2/test3 round and Ion's approval"
     },
     {
       "package": "cuems-dmxplayer",
@@ -324,7 +324,7 @@
       "cron": "3.0pl1-162",
       "cron-daemon-common": "3.0pl1-162",
       "cuems-audioplayer": "0.0.3-12",
-      "cuems-common": "1.3.0-28",
+      "cuems-common": "1.3.0-29",
       "cuems-dmxplayer": "0.0.0-7",
       "cuems-editor": "0.1.0rc1-7",
       "cuems-engine": "0.1.0rc6-5",
