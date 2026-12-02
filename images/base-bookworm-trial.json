@@ -44,11 +44,11 @@
     },
     {
       "package": "cuems-common",
-      "version": "1.3.0-28~base6",
-      "file": "cuems-common_1.3.0-28~base6_all.deb",
-      "sha256": "bd556ac0defd34dd2eb477d9df5d1e2c7540c7f41850cba6c2bb1805b5ae1f4d",
-      "from": "trial",
-      "note": "the base-image work is not released; the released cuems-common cannot make an image"
+      "version": "1.3.0-28",
+      "file": "cuems-common_1.3.0-28_all.deb",
+      "sha256": "0ae9e08c56bd0c370ef8ae9f859659dc6e0c7e3e31ac779ace8931acf1d396f2",
+      "from": "testing",
+      "note": "1.3.0-28 is the first release that can make an image; testing until the test2/test3 round and Ion's approval"
     },
     {
       "package": "cuems-dmxplayer",
@@ -90,8 +90,7 @@
       "version": "0.1.0-2",
       "file": "cuems-midi-connector_0.1.0-2_all.deb",
       "sha256": "f9106836624c168eb4a3b2079807d80974507bb6e0d1cf8023bf653485ae478b",
-      "from": "testing",
-      "note": "not in release yet"
+      "from": "released"
     },
     {
       "package": "cuems-nodeconf",
@@ -325,7 +324,7 @@
       "cron": "3.0pl1-162",
       "cron-daemon-common": "3.0pl1-162",
       "cuems-audioplayer": "0.0.3-12",
-      "cuems-common": "1.3.0-28~base6",
+      "cuems-common": "1.3.0-28",
       "cuems-dmxplayer": "0.0.0-7",
       "cuems-editor": "0.1.0rc1-7",
       "cuems-engine": "0.1.0rc6-5",
