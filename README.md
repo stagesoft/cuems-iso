@@ -38,10 +38,15 @@ root login. The box side installs everything in one apt run, sets the born state
 (`cuems-set-role controller`, access point not armed, cuems-nodeconf off),
 chooses the boot and shutdown screen and stops the services. For the screen it
 selects the Plymouth theme `formitgo` (cuems-common brings it and selects it in no
-package script), adds `splash` to the kernel line in
-`/etc/default/grub.d/cuems-boot-screen.cfg` (the recovery entry takes it off
-again), and runs `update-initramfs -u -k all` and `update-grub`. Packages that
-hold no such theme make the install fail.
+package script), and writes `/etc/default/grub.d/cuems-boot-screen.cfg`: `splash`,
+`loglevel=3` and a still cursor on the kernel line (the recovery entry takes them
+off again), the theme's black picture with the Stagelab logo on GRUB for two seconds
+(Shift held from power-on, or one Esc, brings the menu; cuems-common's `09_cuems_esc_menu` does it), no "Loading Linux" lines. It runs
+`update-initramfs -u -k all`, `update-grub` and cuems-common's `cuems-grub-quiet`.
+Packages that hold no such theme make the install fail. With `splash` on the
+kernel line cuems-common also keeps the last splash picture on the screen until the
+video compositor shows, and tty1 has no login (the other consoles do: Alt+F2; the cursor is
+off on all of them, `setterm --cursor on` brings it back).
 
 It does not change the running network, reboot, arm the
 first boot or apply platform settings. **Do not reboot the box afterwards.**

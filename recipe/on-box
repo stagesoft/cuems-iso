@@ -104,16 +104,33 @@ def check_fresh(root, run, token):
 
 
 def boot_screen(root, must):
-    """Choose the theme, put "splash" on the kernel line, make the boot files again."""
+    """Choose the theme, set the kernel line and GRUB for the boot screen, make the boot files."""
     theme = f'usr/share/plymouth/themes/{THEME}/{THEME}.plymouth'
     if not (root / theme).is_file():
         raise Failed(f'/{theme} is not there after the install: these packages hold no boot screen')
-    # Added to whatever the line says; the recovery entry of cuems-common takes it off.
+    # GRUB ignores a background that is not a file without a word, and a missing helper would
+    # fail only after update-grub: both are named here, before anything is written.
+    for needed in (f'usr/share/plymouth/themes/{THEME}/grub.png', 'usr/lib/cuems/bin/cuems-grub-quiet'):
+        if not (root / needed).is_file():
+            raise Failed(f'/{needed} is not there after the install: this cuems-common has no '
+                         'GRUB boot screen')
+    # The kernel line is added to, never replaced; the recovery entry of cuems-common takes
+    # these words off. loglevel=3 keeps the kernel's warnings (one from the graphics driver
+    # is always there) off the screen; the cursor does not blink under the splash.
+    # GRUB shows the logo of the theme for two seconds (Esc brings the menu: cuems-common's
+    # 09_cuems_esc_menu does it, on "splash"; GRUB_TIMEOUT_STYLE=hidden gives no key at all)
+    # and starts the kernel without text: cuems-grub-quiet takes out the lines Debian writes
+    # unconditionally, and cuems-common runs it after every update-grub.
     write(root, 'etc/default/grub.d/cuems-boot-screen.cfg',
-          'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT splash"\n')
+          'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT splash loglevel=3 '
+          'vt.global_cursor_default=0"\n'
+          f'GRUB_BACKGROUND=/usr/share/plymouth/themes/{THEME}/grub.png\n'
+          'GRUB_GFXMODE=auto\n'
+          'GRUB_GFXPAYLOAD_LINUX=keep\n')
     must(['plymouth-set-default-theme', THEME])
     must(['update-initramfs', '-u', '-k', 'all'])
     must(['update-grub'])
+    must(['/usr/lib/cuems/bin/cuems-grub-quiet'])
 
 
 def install(root, data, trial, commit, token, run=run_command, today=None):

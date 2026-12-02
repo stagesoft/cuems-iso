@@ -207,6 +207,8 @@ class Box:
         self.installed = False
         self.fail = None
         self.theme_in_packages = True
+        self.grub_picture = True
+        self.grub_helper = True
         self.write('etc/debian_version', '12.9\n')
         self.write('etc/cuems-build-box', TOKEN + '\n')
         stage = self.root / 'root/recipe'
@@ -254,6 +256,10 @@ class Box:
             self.at_install = {'image-release': self.exists('etc/cuems/image-release')}
             if self.theme_in_packages:
                 self.write('usr/share/plymouth/themes/formitgo/formitgo.plymouth', '[Plymouth Theme]\n')
+            if self.grub_picture:
+                self.write('usr/share/plymouth/themes/formitgo/grub.png', 'PNG\n')
+            if self.grub_helper:
+                self.write('usr/lib/cuems/bin/cuems-grub-quiet', '#!/bin/sh\n')
         if argv[0] == 'update-grub':
             self.at_grub = self.exists(BOOT_SCREEN_CFG)
         if argv[0] == 'cuems-set-role':
@@ -388,7 +394,30 @@ def test_splash_is_added_to_the_kernel_line_and_nothing_there_is_lost(setup, tmp
     script = (f'GRUB_CMDLINE_LINUX_DEFAULT="quiet other=1"; . "{box.root / BOOT_SCREEN_CFG}"; '
               'printf %s "$GRUB_CMDLINE_LINUX_DEFAULT"')
     done = subprocess.run(['sh', '-ec', script], capture_output=True, text=True, check=True)
-    assert done.stdout == 'quiet other=1 splash'
+    assert done.stdout == 'quiet other=1 splash loglevel=3 vt.global_cursor_default=0'
+
+
+def sourced(box, name):
+    script = f'. "{box.root / BOOT_SCREEN_CFG}"; printf %s "${name}"'
+    return subprocess.run(['sh', '-ec', script], capture_output=True, text=True, check=True).stdout
+
+
+def test_grub_shows_the_picture_of_the_theme_and_leaves_its_wait_to_cuems_common(setup):
+    """The two seconds with Esc for the menu come from cuems-common's 09_cuems_esc_menu (it
+    acts on "splash"). GRUB_TIMEOUT_STYLE=hidden gave no key: it must not be set here."""
+    box, data = setup
+    go(box, data)
+    assert sourced(box, 'GRUB_BACKGROUND') == '/usr/share/plymouth/themes/formitgo/grub.png'
+    assert sourced(box, 'GRUB_GFXMODE') == 'auto'
+    assert sourced(box, 'GRUB_GFXPAYLOAD_LINUX') == 'keep'
+    text = (box.root / BOOT_SCREEN_CFG).read_text()
+    assert 'GRUB_TIMEOUT' not in text
+
+
+def test_the_loading_lines_are_taken_out_of_grub_cfg_after_update_grub(setup):
+    box, data = setup
+    go(box, data)
+    assert box.index('update-grub') < box.index('/usr/lib/cuems/bin/cuems-grub-quiet')
 
 
 def test_packages_without_the_boot_screen_fail_the_install(setup):
@@ -407,6 +436,18 @@ def test_a_boot_screen_command_that_fails_is_not_passed_over(setup, command):
     box.fail = command
     with pytest.raises(onbox.Failed, match=command):
         go(box, data)
+
+
+@pytest.mark.parametrize('missing, match', [('grub_picture', 'grub.png'), ('grub_helper', 'cuems-grub-quiet')])
+def test_packages_without_the_grub_picture_or_its_helper_fail_the_install(setup, missing, match):
+    """GRUB ignores a background that is not there without a word, and the box would show
+    Debian's own GRUB screen; the helper would fail after update-grub with a bare error."""
+    box, data = setup
+    setattr(box, missing, False)
+    with pytest.raises(onbox.Failed, match=match):
+        go(box, data)
+    assert not any(c[0] in ('plymouth-set-default-theme', 'update-grub') for c in box.commands)
+    assert not box.exists(BOOT_SCREEN_CFG)
 
 
 # --- the preseed -----------------------------------------------------------------------
