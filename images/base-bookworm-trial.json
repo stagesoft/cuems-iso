@@ -24,7 +24,7 @@
     "sudo",
     "tpm2-tools"
   ],
-  "snapshot": null,
+  "snapshot": "20261201T000000Z",
   "kernel": null,
   "local": [
     {
