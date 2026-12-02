@@ -39,7 +39,7 @@ ORG_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexampleOrgKeyOnly org@example'
 PRIVATE_KEY = '-----BEGIN OPENSSH ' + 'PRIVATE KEY-----\nabc\n-----END OPENSSH ' + 'PRIVATE KEY-----\n'
 IMAGE_ID = 'base-bookworm-20260101.1'
 BRIDGE_DEFAULT = 'shelly_password =                         # optional\nauto_play = false\n'
-PACKAGES = {'cuems-common': '1.0', 'base-files': '12', 'cuems-utils': '0.1.0rc17',
+PACKAGES = {'cuems-common': '1.0', 'base-files': '12', 'cuems-utils': '0.1.0rc18',
             'cloud-guest-utils': '0.33', 'gdisk': '1.0', 'isc-dhcp-client': '4.4',
             'openssh-server': '9.2'}
 
@@ -685,7 +685,7 @@ def test_a_disk_without_what_the_first_boot_needs_fails(sealed, package):
 
 def test_another_cuems_utils_than_the_templates_is_refused_by_both(image):
     image.write('var/lib/dpkg/status', image.read('var/lib/dpkg/status').replace(
-        'Version: 0.1.0rc17', 'Version: 0.2.0'))
+        'Version: 0.1.0rc18', 'Version: 0.2.0'))
     with pytest.raises(seal.Refused, match='cuems-utils'):
         seal.seal_tree(tree_mod.Tree(image.root))
     assert any('cuems-utils' in line and 'template' in line for line in failures(image))

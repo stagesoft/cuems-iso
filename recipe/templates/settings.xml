@@ -5,7 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
 
 /etc/cuems/settings.xml as a sealed image carries it: the template of cuems-utils
-0.1.0rc17 (templates/settings.xml) with the sentinel uuid. No released package
+0.1.0rc18 (templates/settings.xml, unchanged since rc17) with the sentinel uuid. No released package
 ships this file. Keep it in step with the cuems-utils version of the manifest.
 -->
 <cms:CuemsSettings xmlns:cms="https://stagelab.coop/cuems/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">

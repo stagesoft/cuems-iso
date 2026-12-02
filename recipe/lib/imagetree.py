@@ -25,7 +25,7 @@ import stat
 # The one file system that belongs to the disk and is mounted inside it.
 EFI = 'boot/efi'
 # The cuems-utils release whose settings template the recipe carries.
-TEMPLATE_UTILS = '0.1.0rc17'
+TEMPLATE_UTILS = '0.1.0rc18'
 HISTORY = re.compile(r'^\.(bash|zsh|python|sqlite|mysql|psql|node_repl)_history$'
                      r'|^\.lesshst$|^\.viminfo$|^\.wget-hsts$'
                      # sudo's note that someone of the sudo group has used it.
