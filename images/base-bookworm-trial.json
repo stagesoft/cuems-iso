@@ -47,8 +47,7 @@
       "version": "1.3.0-29",
       "file": "cuems-common_1.3.0-29_all.deb",
       "sha256": "a76fd220fbc21300d8b58071a0affaddff37669250ab1f210a7a7915374c2fc2",
-      "from": "testing",
-      "note": "1.3.0-29 is the first release that can make an image (28 + web name, certificate and ssh jump fixes); testing until the test2/test3 round and Ion's approval"
+      "from": "released"
     },
     {
       "package": "cuems-dmxplayer",
