@@ -44,10 +44,11 @@
     },
     {
       "package": "cuems-common",
-      "version": "1.3.0-29",
-      "file": "cuems-common_1.3.0-29_all.deb",
-      "sha256": "a76fd220fbc21300d8b58071a0affaddff37669250ab1f210a7a7915374c2fc2",
-      "from": "released"
+      "version": "1.3.0-30",
+      "file": "cuems-common_1.3.0-30_all.deb",
+      "sha256": "b8c0495dc5247662f0e1e213babd06bed24b6abdbc85df69cc183f561fbd55a9",
+      "from": "testing",
+      "note": "1.3.0-29 plus the USB audio level; in testing until approved"
     },
     {
       "package": "cuems-dmxplayer",
@@ -323,7 +324,7 @@
       "cron": "3.0pl1-162",
       "cron-daemon-common": "3.0pl1-162",
       "cuems-audioplayer": "0.0.3-12",
-      "cuems-common": "1.3.0-29",
+      "cuems-common": "1.3.0-30",
       "cuems-dmxplayer": "0.0.0-7",
       "cuems-editor": "0.1.0rc1-7",
       "cuems-engine": "0.1.0rc6-5",
