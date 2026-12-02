@@ -59,16 +59,16 @@
     },
     {
       "package": "cuems-editor",
-      "version": "0.1.0rc1-7",
-      "file": "cuems-editor_0.1.0rc1-7_all.deb",
-      "sha256": "63c47ceea2c07c9041890177a3abedcbd1857c3952638d168bcebd1716af19ec",
+      "version": "0.1.0rc1-9",
+      "file": "cuems-editor_0.1.0rc1-9_all.deb",
+      "sha256": "8887a9698b24be07802ab1f999df6c6474c1cb83a9d598993b35fce3ef5bb61a",
       "from": "released"
     },
     {
       "package": "cuems-engine",
-      "version": "0.1.0rc6-5",
-      "file": "cuems-engine_0.1.0rc6-5_all.deb",
-      "sha256": "7ac247fb3ad63ee7e0514f96a76538c88ec04becb065d0b59b168ea88ac7019f",
+      "version": "0.1.0rc6-10",
+      "file": "cuems-engine_0.1.0rc6-10_all.deb",
+      "sha256": "b4a1c67da522f2f3b5638d33df0022eb8afb368a64c5fab999c6120ee8470bb3",
       "from": "released"
     },
     {
@@ -115,9 +115,9 @@
     },
     {
       "package": "cuems-utils",
-      "version": "0.1.0rc17",
-      "file": "cuems-utils_0.1.0rc17_amd64.deb",
-      "sha256": "9f8424aaf20cbcbd00116c83e606372dea7803a69a48dd45c8fdf716e5c97999",
+      "version": "0.1.0rc18",
+      "file": "cuems-utils_0.1.0rc18_amd64.deb",
+      "sha256": "f572e3f885c5da4c8652f99634de723e9b54f32bf4c3646e27bb46331bf81d01",
       "from": "released"
     },
     {
@@ -327,15 +327,15 @@
       "cuems-audioplayer": "0.0.3-12",
       "cuems-common": "1.3.0-31",
       "cuems-dmxplayer": "0.0.0-7",
-      "cuems-editor": "0.1.0rc1-7",
-      "cuems-engine": "0.1.0rc6-5",
+      "cuems-editor": "0.1.0rc1-9",
+      "cuems-engine": "0.1.0rc6-10",
       "cuems-gradient-motiond": "0.3.1-1",
       "cuems-jack-volume": "0.1.0-1",
       "cuems-midi-connector": "0.1.0-2",
       "cuems-nodeconf": "0.1.0-7",
       "cuems-power-bridge": "0.3.2-1",
       "cuems-thermalmon": "0.1.5-1",
-      "cuems-utils": "0.1.0rc17",
+      "cuems-utils": "0.1.0rc18",
       "cuems-videocomposer": "0.1.2-9",
       "dash": "0.5.12-2",
       "dbus": "1.14.10-1~deb12u1",
