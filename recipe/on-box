@@ -133,6 +133,16 @@ def boot_screen(root, must):
     must(['/usr/lib/cuems/bin/cuems-grub-quiet'])
 
 
+def behind_the_lock(run, locked, local):
+    """name=version for each locked Debian package the disk holds at another version."""
+    done = run(['dpkg-query', '-W', '-f=${Package}=${Version}\\n'], capture_output=True)
+    if done.returncode != 0:
+        return []
+    held = dict(line.split('=', 1) for line in (done.stdout or '').splitlines() if '=' in line)
+    return [f'{name}={version}' for name, version in sorted(locked.items())
+            if name not in local and name in held and held[name] != version]
+
+
 def install(root, data, trial, commit, token, run=run_command, today=None):
     root = pathlib.Path(root)
 
@@ -164,6 +174,13 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
 
     environment = dict(os.environ, DEBIAN_FRONTEND='noninteractive')
     must(['apt-get', 'update'], env=environment)
+    # The installer's disk holds the packages of the netinst image, older than the snapshot
+    # (it asked for no updates, so as to stay on the snapshot): bring each one the manifest
+    # locks to that exact version, before anything is installed on top of it.
+    behind = behind_the_lock(run, data.get('packages', {}), {e['package'] for e in data['local']})
+    if data.get('snapshot') and behind:
+        must(['apt-get', '-y', '--allow-downgrades', '-o', 'Dpkg::Options::=--force-confdef',
+              '-o', 'Dpkg::Options::=--force-confold', 'install', *behind], env=environment)
     wanted = list(data['debian']) + ([data['kernel']] if data.get('kernel') else [])
     local = [str(pathlib.Path('/') / STAGE / 'debs' / e['file']) for e in data['local']]
     must(['apt-get', '-y', '--no-install-recommends', '-o', 'Dpkg::Options::=--force-confdef',

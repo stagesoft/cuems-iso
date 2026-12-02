@@ -328,6 +328,29 @@ def test_the_services_the_packages_started_are_stopped_last(setup):
     assert box.index('systemctl stop') > box.index('apt-get -y')
 
 
+def test_packages_behind_the_lock_are_brought_to_it_before_the_install(setup):
+    """The installer's disk holds the netinst versions; the manifest locks the snapshot's."""
+    box, data = setup
+    data['packages'] = {'libssl3': '3.0.22-1~deb12u2', 'openssl': '3.0.22-1~deb12u2',
+                        'zzz-not-on-the-disk': '1'}
+    plain = box.run
+
+    def run(argv, **kwargs):
+        if argv[0] == 'dpkg-query' and argv[1] == '-W' and argv[-1].startswith('-f=${Package}'):
+            box.commands.append(list(argv))
+            return subprocess.CompletedProcess(
+                argv, 0, 'libssl3=3.0.20-1~deb12u2\nopenssl=3.0.22-1~deb12u2\n', '')
+        return plain(argv, **kwargs)
+
+    onbox.install(box.root, data, trial=False, commit='abc1234', token=TOKEN, run=run,
+                  today='2026-01-02')
+    pins = [' '.join(c) for c in box.commands if 'apt-get' in c and '--allow-downgrades' in c]
+    assert len(pins) == 1 and 'libssl3=3.0.22-1~deb12u2' in pins[0]
+    assert 'openssl=' not in pins[0] and 'zzz-not-on-the-disk' not in pins[0]
+    assert box.index('--allow-downgrades') > box.index('apt-get update')
+    assert box.index('--allow-downgrades') < box.index('--no-install-recommends')
+
+
 def test_a_snapshot_pins_apt_and_without_one_the_sources_are_left(setup, tmp_path):
     box, data = setup
     go(box, data)
