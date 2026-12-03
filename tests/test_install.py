@@ -809,3 +809,13 @@ def test_the_installer_asks_which_network_port():
 def test_a_port_is_given_time_to_find_its_cable():
     """The default is 3 s; a 1 Gb port on a box took a little longer."""
     assert 'd-i netcfg/link_wait_timeout string 15' in active(render())
+
+
+def test_the_settings_template_carries_the_audio_mixer():
+    """Without <audiomixer> the node engine cannot start the JACK mixer and every AudioCue is
+    silent while nothing else fails (found on test3, 2026-12-03). cuems-utils rc18 lacks it."""
+    from xml.etree import ElementTree as ET
+    template = pathlib.Path(__file__).resolve().parent.parent / 'recipe' / 'templates' / 'settings.xml'
+    mixer = ET.parse(template).getroot().find('./Settings/node/audiomixer')
+    assert mixer is not None
+    assert (mixer.findtext('path') or '').strip() == '/usr/bin/jack-volume'

@@ -5,7 +5,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 SPDX-FileContributor: Ion Reguera <ion@stagelab.coop>
 
 /etc/cuems/settings.xml as a sealed image carries it: the template of cuems-utils
-0.1.0rc18 (templates/settings.xml, unchanged since rc17) with the sentinel uuid. No released package
+0.1.0rc18 (templates/settings.xml, unchanged since rc17) with the sentinel uuid, plus the
+<audiomixer> section that template lacks (without it every AudioCue is silent; found on test3 2026-12-03). No released package
 ships this file. Keep it in step with the cuems-utils version of the manifest.
 -->
 <cms:CuemsSettings xmlns:cms="https://stagelab.coop/cuems/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
@@ -47,6 +48,14 @@ ships this file. Keep it in step with the cuems-utils version of the manifest.
                 <audio_cards>1</audio_cards>
                 <output_latency_ms>auto</output_latency_ms>
             </audioplayer>
+            <!-- audiomixer: the node engine starts the JACK mixer from this section and reads
+                 node_conf["audiomixer"]["path"]. Without it every AudioCue is silent and nothing
+                 else fails. cuems-utils rc18 does not ship it; the next release should, and this
+                 block can then be dropped. The binary comes from cuems-jack-volume. -->
+            <audiomixer>
+                <path>/usr/bin/jack-volume</path>
+                <args></args>
+            </audiomixer>
             <dmxplayer>
                 <path>/usr/bin/cuems-dmxplayer</path>
                 <args></args>
