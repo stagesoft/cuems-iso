@@ -708,6 +708,14 @@ def test_the_manifest_locks_a_video_driver_for_every_platform():
         assert package in manifest['packages'], package
 
 
+def test_the_manifest_brings_what_cuems_displays_on_calls():
+    """cuems-common's cuems-displays-on calls curl and jq (the projector power-on at boot);
+    cuems-common only recommends them, so the image installs them on purpose."""
+    manifest = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
+    assert {'curl', 'jq'} <= set(manifest['debian'])
+    assert {'curl', 'jq', 'libjq1', 'libonig5'} <= set(manifest['packages'])
+
+
 def test_another_cuems_utils_than_the_templates_is_refused_by_both(image):
     image.write('var/lib/dpkg/status', image.read('var/lib/dpkg/status').replace(
         'Version: 0.1.0rc18', 'Version: 0.2.0'))

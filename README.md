@@ -158,6 +158,7 @@ The manifest is a JSON file with:
 - That the live system used for sealing has `python3`.
 - The lock lines of the video drivers (`va-driver-all`, `intel-media-va-driver`,
   `i965-va-driver`, `mesa-va-drivers`, `libigdgmm12`, `libva-wayland2`, `vainfo`)
+  and of `curl` and `jq` (with `libjq1`, `libonig5`)
   were read from Debian 12's indexes, not from an install: the next `recipe/lock`
   confirms them, and `vainfo` on an N97 and an FP530 from the image shows that
   hardware decoding works.
