@@ -48,10 +48,10 @@
     },
     {
       "package": "cuems-common",
-      "version": "1.3.0-31",
-      "file": "cuems-common_1.3.0-31_all.deb",
-      "sha256": "12de1b031fbbe85023d8e21cf0190622e7e9e7fcd8b5c828fd573373ab460aa3",
-      "from": "released"
+      "version": "1.3.0-32",
+      "file": "cuems-common_1.3.0-32_all.deb",
+      "sha256": "f78ff8a2865cea603296d31063d8d9a438bf6e4f38ead5438099143af55387d4",
+      "from": "testing"
     },
     {
       "package": "cuems-dmxplayer",
@@ -73,6 +73,13 @@
       "file": "cuems-engine_0.1.0rc6-10_all.deb",
       "sha256": "b4a1c67da522f2f3b5638d33df0022eb8afb368a64c5fab999c6120ee8470bb3",
       "from": "released"
+    },
+    {
+      "package": "cuems-frontend",
+      "version": "0.1.0-1",
+      "file": "cuems-frontend_0.1.0-1_all.deb",
+      "sha256": "8ca523bef940ac3ab7b923eb29df75d094cc3000671b56c95cc737ee0c35586b",
+      "from": "testing"
     },
     {
       "package": "cuems-gradient-motiond",
@@ -200,20 +207,8 @@
       "what": "the kernel is not chosen (D3: the newest 6.1 that passes the long runs on both rigs); a trial takes the one the installer brought"
     },
     {
-      "id": "cuems-common",
-      "what": "no released cuems-common holds the base-image work"
-    },
-    {
-      "id": "midi-connector",
-      "what": "cuems-midi-connector is not in release"
-    },
-    {
       "id": "jackd2",
       "what": "which jackd2: Debian's (taken here) or the headless build"
-    },
-    {
-      "id": "frontend",
-      "what": "the web UI has no package"
     },
     {
       "id": "companion",
@@ -222,10 +217,6 @@
     {
       "id": "power-bridge",
       "what": "whether a box is born with the power bridge enabled"
-    },
-    {
-      "id": "boot-screen",
-      "what": "the boot screen theme is not in any package"
     },
     {
       "id": "generated",
@@ -324,10 +315,11 @@
       "cron": "3.0pl1-162",
       "cron-daemon-common": "3.0pl1-162",
       "cuems-audioplayer": "0.0.3-16",
-      "cuems-common": "1.3.0-31",
+      "cuems-common": "1.3.0-32",
       "cuems-dmxplayer": "0.0.0-8",
       "cuems-editor": "0.1.0rc1-9",
       "cuems-engine": "0.1.0rc6-10",
+      "cuems-frontend": "0.1.0-1",
       "cuems-gradient-motiond": "0.3.1-2",
       "cuems-jack-volume": "0.1.0-1",
       "cuems-midi-connector": "0.1.0-2",
