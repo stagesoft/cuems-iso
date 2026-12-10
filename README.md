@@ -126,7 +126,9 @@ The gate. It changes nothing and never prints a secret value. It reports:
 identity left on the disk; keys and secrets; login accounts and passwords that
 are not allowed; client data; development leftovers; files that no package owns
 and the manifest does not name; packages that differ from the manifest; a trial
-install; and a disk that is not ready for its first boot.
+install; a missing VA-API video driver for a platform (`iHD` for the Intel boxes,
+`radeonsi` for the FP530: without it every video layer decodes in software);
+and a disk that is not ready for its first boot.
 
 Exit codes: `0` may be captured, `1` may not, `2` usage (or it was pointed at the
 running system), `3` nothing wrong found but a check could not be made.
@@ -154,6 +156,11 @@ The manifest is a JSON file with:
 - That `image-check` raises no false alarm on a real install: it has only seen
   made-up trees.
 - That the live system used for sealing has `python3`.
+- The lock lines of the video drivers (`va-driver-all`, `intel-media-va-driver`,
+  `i965-va-driver`, `mesa-va-drivers`, `libigdgmm12`, `libva-wayland2`, `vainfo`)
+  were read from Debian 12's indexes, not from an install: the next `recipe/lock`
+  confirms them, and `vainfo` on an N97 and an FP530 from the image shows that
+  hardware decoding works.
 
 ## Tests
 

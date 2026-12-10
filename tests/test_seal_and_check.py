@@ -82,6 +82,8 @@ def installed(root):
     """What the recipe leaves before the seal: it has keys, an identity and logs."""
     i = Image(root)
     i.write('etc/debian_version', '12.13\n')
+    for driver in ('iHD', 'radeonsi'):
+        i.write(f'usr/lib/x86_64-linux-gnu/dri/{driver}_drv_video.so', 'ELF')
     i.write('etc/cuems/image-release', f'IMAGE_ID={IMAGE_ID}\nBUILD_DATE=2026-01-01\n')
     i.write('etc/hostname', 'buildbox\n')
     i.write('etc/hosts', '127.0.0.1\tlocalhost\n127.0.1.1\tbuildbox\n'
@@ -681,6 +683,29 @@ def test_a_disk_without_what_the_first_boot_needs_fails(sealed, package):
     sealed.write('var/lib/dpkg/status', sealed.read('var/lib/dpkg/status').replace(
         f'Package: {package}\n', f'Package: x-{package}\n'))
     assert any(package in line and 'first boot' in line for line in failures(sealed))
+
+
+@pytest.mark.parametrize('driver, platform', [('iHD', 'N97'), ('radeonsi', 'FP530')])
+def test_a_disk_without_a_platforms_video_driver_fails(sealed, driver, platform):
+    (sealed.root / f'usr/lib/x86_64-linux-gnu/dri/{driver}_drv_video.so').unlink()
+    lines = failures(sealed)
+    assert any('VA-API' in line and platform in line for line in lines)
+    assert sum('VA-API' in line for line in lines) == 1
+
+
+def test_a_video_driver_that_is_a_link_is_not_taken_for_the_driver(sealed, outside):
+    rel = 'usr/lib/x86_64-linux-gnu/dri/radeonsi_drv_video.so'
+    (sealed.root / rel).unlink()
+    sealed.link(rel, outside)
+    assert any('VA-API' in line and 'FP530' in line for line in failures(sealed))
+
+
+def test_the_manifest_locks_a_video_driver_for_every_platform():
+    """The drivers come only from the manifest: libva2 merely recommends them."""
+    manifest = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
+    assert {'va-driver-all', 'vainfo'} <= set(manifest['debian'])
+    for package in ('va-driver-all', 'intel-media-va-driver', 'mesa-va-drivers', 'vainfo'):
+        assert package in manifest['packages'], package
 
 
 def test_another_cuems_utils_than_the_templates_is_refused_by_both(image):

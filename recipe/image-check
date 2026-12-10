@@ -66,6 +66,14 @@ CHUNK = 1024 * 1024
 OVERLAP = 512
 # Without these the first boot cannot grow the disk or be reached.
 REQUIRED_PACKAGES = ('cloud-guest-utils', 'gdisk', 'isc-dhcp-client', 'openssh-server')
+# The VA-API driver of each platform. Without it the videocomposer decodes every
+# layer in software, about one layer per box. libva2 only recommends the drivers
+# and the recipe installs without recommends: the image lost them once
+# (2026-12-10, every layer of an FP530 and an N97 in software).
+VIDEO_DRIVERS = {
+    'usr/lib/x86_64-linux-gnu/dri/iHD_drv_video.so': 'Intel (N97, N100): intel-media-va-driver',
+    'usr/lib/x86_64-linux-gnu/dri/radeonsi_drv_video.so': 'AMD (FP530): mesa-va-drivers',
+}
 
 
 @dataclasses.dataclass
@@ -388,6 +396,10 @@ def check_ready(disk, report):
     for name in REQUIRED_PACKAGES:
         if not states.get(name, ('', ''))[0].endswith(' installed'):
             report.fail('ready', 'var/lib/dpkg/status', f'{name} is missing: the first boot needs it')
+    for rel, platform in VIDEO_DRIVERS.items():
+        if not tree.is_file(rel):
+            report.fail('ready', rel, f'no VA-API video driver for {platform}: every video '
+                                      'layer would decode in software')
     for source, version in (('the disk', states.get('cuems-utils', ('', ''))[1]),
                             ('the manifest', disk.manifest.get('packages', {}).get('cuems-utils', ''))):
         if version != imagetree.TEMPLATE_UTILS:
