@@ -17,6 +17,7 @@ A link is not the only way out: a file system mounted inside the disk (a bind of
 to go on while anything but the EFI partition is mounted inside.
 """
 
+import hashlib
 import os
 import pathlib
 import re
@@ -26,6 +27,9 @@ import stat
 EFI = 'boot/efi'
 # The cuems-utils release whose settings template the recipe carries.
 TEMPLATE_UTILS = '0.1.0rc18'
+# What the Companion installer unpacks, and where Companion keeps its identity and settings.
+COMPANION = 'opt/companion'
+COMPANION_STATE = 'var/lib/companion'
 HISTORY = re.compile(r'^\.(bash|zsh|python|sqlite|mysql|psql|node_repl)_history$'
                      r'|^\.lesshst$|^\.viminfo$|^\.wget-hsts$'
                      # sudo's note that someone of the sudo group has used it.
@@ -195,3 +199,27 @@ class Tree:
                     os.rmdir(self.path(entry))
             else:
                 self.remove(entry)
+
+
+def tree_digest(tree, rel):
+    """One sha256 for every file and link under rel: its path, mode and content.
+
+    Folders count only through what is in them. The owner is not in it: whoever
+    unpacks a bundle to compute it is not root.
+    """
+    total = hashlib.sha256()
+    for entry, info in sorted(tree.walk(rel), key=lambda e: e[0]):
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            what = 'link ' + os.readlink(tree.path(entry))
+        elif stat.S_ISREG(info.st_mode):
+            digest = hashlib.sha256()
+            with open(tree.path(entry), 'rb') as f:
+                for block in iter(lambda: f.read(1 << 20), b''):
+                    digest.update(block)
+            what = f'{stat.S_IMODE(info.st_mode):o} {digest.hexdigest()}'
+        else:
+            what = 'special'
+        total.update(f'{entry}\0{what}\n'.encode(errors='surrogateescape'))
+    return total.hexdigest()

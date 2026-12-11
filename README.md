@@ -48,6 +48,14 @@ kernel line cuems-common also keeps the last splash picture on the screen until 
 video compositor shows, and tty1 has no login (the other consoles do: Alt+F2; the cursor is
 off on all of them, `setterm --cursor on` brings it back).
 
+**Companion** (Stream Deck keys) is in every image, installed and enabled. It is no
+package: the manifest's `companion` pins the installer bundle (`sha256`) and the files
+it leaves in `/opt/companion` (`tree_sha256`), and the box side runs the bundle's own
+`install-companion.sh`. The standard keys (cuems-fleet `bin/companion-standard`) are
+still put on each box when it is commissioned. To take a new bundle: its `sha256`, and
+`recipe/lock --companion --root DIR` on a folder where the bundle's
+`companion-*-linux-x64.tar.gz` was unpacked under `opt/companion` (`tar -xpzf`).
+
 It does not change the running network, reboot, arm the
 first boot or apply platform settings. **Do not reboot the box afterwards.**
 
@@ -107,7 +115,7 @@ a box.
 Removes what no two boxes may share (SSH host keys, TLS keys and certificate,
 power-bridge key, machine-id, DHCP leases, random seed, logs, journals,
 histories, package lists, the service account's cache in
-`/var/lib/cuems/.cache`), writes `settings.xml` and `network_map.xml` with
+`/var/lib/cuems/.cache`, Companion's identity and settings in `/var/lib/companion`), writes `settings.xml` and `network_map.xml` with
 placeholders from `recipe/templates/`, sets the host name to `localhost`, and
 **creates the file that arms the first boot, last**.
 
@@ -126,7 +134,8 @@ The gate. It changes nothing and never prints a secret value. It reports:
 identity left on the disk; keys and secrets; login accounts and passwords that
 are not allowed; client data; development leftovers; files that no package owns
 and the manifest does not name; packages that differ from the manifest; a trial
-install; a missing VA-API video driver for a platform (`iHD` for the Intel boxes,
+install; a Companion that is not the pinned one, is not enabled or has run since the
+seal; a missing VA-API video driver for a platform (`iHD` for the Intel boxes,
 `radeonsi` for the FP530: without it every video layer decodes in software);
 and a disk that is not ready for its first boot.
 

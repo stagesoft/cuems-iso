@@ -13,6 +13,7 @@ import re
 NAME = re.compile(r'[a-z0-9][a-z0-9+.-]*')
 IMAGE_ID = re.compile(r'[a-z0-9][a-z0-9.-]*')
 FILE = re.compile(r'[A-Za-z0-9][A-Za-z0-9+.~_-]*\.deb')
+BUNDLE = re.compile(r'[A-Za-z0-9][A-Za-z0-9+.~_-]*\.tar\.gz')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 VERSION = re.compile(r'[0-9][A-Za-z0-9.+~:-]*')
 SNAPSHOT = re.compile(r'\d{8}T\d{6}Z')
@@ -57,6 +58,14 @@ def validate(data):
         _need(entry.get('from') in SOURCES, f'"from" of {entry["package"]} is one of {SOURCES}')
     names = [e['package'] for e in local]
     _need(len(names) == len(set(names)), 'a local package is listed twice')
+    # The one thing in an image that is no package (plan, D22), pinned twice: the bundle
+    # that is installed and the files it leaves in /opt/companion (imagetree.tree_digest).
+    companion = data.get('companion')
+    if companion is not None:
+        _need(isinstance(companion, dict), '"companion" is not an object')
+        for key, pattern in (('version', VERSION), ('file', BUNDLE), ('sha256', SHA256),
+                             ('tree_sha256', SHA256)):
+            _need(_matches(pattern, companion.get(key)), f'bad "{key}" in "companion"')
     gaps = data.get('gaps', [])
     _need(isinstance(gaps, list) and all(isinstance(g, dict) and g.get('id') and g.get('what')
                                          for g in gaps), '"gaps" entries need "id" and "what"')
@@ -71,6 +80,8 @@ def not_capturable(data):
         reasons.append('no kernel is named')
     if not data.get('snapshot'):
         reasons.append('no apt snapshot is named')
+    if not data.get('companion'):
+        reasons.append('no Companion is named: every image has it installed')
     reasons += [f'{e["package"]} {e["version"]} comes from {e["from"]}, not from a release'
                 for e in data.get('local', []) if e['from'] != 'released']
     return reasons

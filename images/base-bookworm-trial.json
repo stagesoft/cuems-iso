@@ -19,6 +19,9 @@
     "isc-dhcp-client",
     "jackd2",
     "jq",
+    "libfontconfig1",
+    "libudev1",
+    "libusb-1.0-0",
     "openssh-server",
     "plymouth",
     "plymouth-label",
@@ -194,6 +197,12 @@
       "from": "released"
     }
   ],
+  "companion": {
+    "version": "1.0.4+companion-4.3.3",
+    "file": "cuems-companion-installer-1.0.4+companion-4.3.3.tar.gz",
+    "sha256": "c4053be9eab8430a841a5e8357ccb1264170050ca3331e003de8d692109b6c15",
+    "tree_sha256": "ef9ff6f479b6d59fdcf18572427da67365ec6d64c9d45885d7100cca430c3ec2"
+  },
   "debconf": [
     "jackd2 jackd/tweak_rt_limits boolean true"
   ],
@@ -209,10 +218,6 @@
     {
       "id": "jackd2",
       "what": "which jackd2: Debian's (taken here) or the headless build"
-    },
-    {
-      "id": "companion",
-      "what": "the Companion offline installer is not added yet (D22: pinned by sha256); the manifest has no list of unpackaged inputs yet"
     },
     {
       "id": "power-bridge",
@@ -255,6 +260,10 @@
     {
       "path": "etc/cuems/power-bridge.conf",
       "writer": "cuems-power-bridge postinst"
+    },
+    {
+      "path": "usr/local/sbin/companion-sync-udev",
+      "writer": "cuems-companion-installer"
     },
     {
       "path": "home/cuems-admin/.ssh/authorized_keys",

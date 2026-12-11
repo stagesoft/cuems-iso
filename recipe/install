@@ -85,6 +85,24 @@ def find_packages(data, directories):
     return found
 
 
+def find_companion(data, directories):
+    """The Companion bundle, checksum verified; None when the manifest names none.
+
+    It may come from any of the directories: it is no package, and its checksum is the
+    exception the plan makes for it (D22).
+    """
+    entry = data.get('companion')
+    if not entry:
+        return None
+    path = next((p for p in (pathlib.Path(d) / entry['file'] for d in directories)
+                 if p.is_file()), None)
+    if path is None:
+        raise Refused(f'{entry["file"]} not found in {", ".join(map(str, directories))}')
+    if sha256(path) != entry['sha256']:
+        raise Refused(f'{path}: the checksum is not the manifest\'s')
+    return path
+
+
 def recipe_commit():
     done = subprocess.run(['git', '-C', str(HERE), 'describe', '--always', '--dirty'],
                           capture_output=True, text=True)
@@ -127,6 +145,7 @@ def plan(host, manifest_path, directories, trial, commit, token, check_repo=None
         if elsewhere:
             raise Refused(f'for an image to capture every package comes from '
                           f'{RELEASED_DIRECTORY}/: {", ".join(elsewhere)}')
+    companion = find_companion(data, directories)
     if not re.fullmatch(r'[A-Za-z0-9.-]+', commit):
         raise Refused(f'odd recipe commit name: {commit}')
     ssh = ['ssh', '-o', 'BatchMode=yes', '-o', 'ServerAliveInterval=15', host]
@@ -136,6 +155,10 @@ def plan(host, manifest_path, directories, trial, commit, token, check_repo=None
             f'{host}:{STAGE}/']
     # Under a fixed name: the file's own name never reaches the box's shell.
     send = ['scp', '-o', 'BatchMode=yes', str(manifest_path), f'{host}:{STAGE}/manifest.json']
+    sends = [send]
+    if companion:
+        sends.append(['scp', '-o', 'BatchMode=yes', str(companion),
+                      f'{host}:{STAGE}/companion.tar.gz'])
     log = f'{STAGE}/install.log'
     # --collect: a failed run does not keep the unit's name taken for the next.
     # stderr inherits stdout's descriptor: opened twice, one file loses lines.
@@ -144,7 +167,7 @@ def plan(host, manifest_path, directories, trial, commit, token, check_repo=None
            f'-p StandardOutput=truncate:{log} -p StandardError=inherit '
            f'/usr/bin/python3 {STAGE}/on-box --manifest {STAGE}/manifest.json --commit {commit} '
            f'--box-token {token}{" --trial" if trial else ""}; code=$?; cat {log}; exit $code')
-    return [prepare, copy, send, ssh + [run]]
+    return [prepare, copy, *sends, ssh + [run]]
 
 
 def main(argv=None):

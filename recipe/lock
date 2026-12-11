@@ -9,6 +9,9 @@
 
 It is what goes into a manifest's "packages", which image-check then compares
 with. Two installs of one manifest must give the same list (plan, AC1).
+
+With --companion it prints instead the checksum of the files in /opt/companion,
+the "tree_sha256" of the manifest's "companion".
 """
 
 import argparse
@@ -25,7 +28,16 @@ import imagetree  # noqa: E402
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='lock', description=__doc__.split('\n')[0])
     parser.add_argument('--root', required=True)
+    parser.add_argument('--companion', action='store_true',
+                        help='the checksum of /opt/companion instead')
     args = parser.parse_args(argv)
+    if args.companion:
+        tree = imagetree.Tree(args.root)
+        if not tree.children(imagetree.COMPANION):
+            print(f'lock: no {imagetree.COMPANION} under {args.root}', file=sys.stderr)
+            return 2
+        print(imagetree.tree_digest(tree, imagetree.COMPANION))
+        return 0
     packages = imagetree.Tree(args.root).packages()
     installed = {name: version for name, (status, version) in packages.items()
                  if status.endswith(' installed')}

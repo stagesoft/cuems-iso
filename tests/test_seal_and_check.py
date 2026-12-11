@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import xml.etree.ElementTree as ET
 
 import pytest
@@ -146,7 +147,18 @@ def installed(root):
     (i.root / 'opt/cuems_library/projects').mkdir(parents=True)
     (i.root / 'opt/cuems_library/media').mkdir(parents=True)
     i.write('boot/efi/EFI/BOOT/BOOTX64.EFI', 'loader')
+    # Companion, as its installer leaves it: no package owns it, it has run once, and its
+    # code holds the first line of a key as text.
+    i.write('opt/companion/companion-x64/companion_headless.sh', '#!/bin/sh\n', mode=0o755)
+    i.write('opt/companion/companion-x64/resources/main.js', f'k="{PRIVATE_KEY}"\n', mode=0o644)
+    i.link('opt/companion/companion-x64/lib.so', 'lib.so.1')
+    i.write('usr/local/sbin/companion-sync-udev', '#!/bin/sh\n')
+    i.write('var/lib/companion/machid', 'one-box-only')
+    i.write('var/lib/companion/v4.3/db.sqlite', 'settings')
+    i.link('etc/systemd/system/multi-user.target.wants/companion.service',
+           '/etc/systemd/system/companion.service')
     i.write('etc/issue.d/cuems-build-box.issue', '256 SHA256:abc root@buildbox (ED25519)\n')
+    i.companion = tree_mod.tree_digest(tree_mod.Tree(i.root), tree_mod.COMPANION)
     i.dpkg()
     return i
 
@@ -156,16 +168,25 @@ MANIFEST = {
     'generated': [{'path': path, 'writer': 'test'} for path in (
         'etc/cuems/image-release', 'etc/cuems/settings.xml', 'etc/cuems/network_map.xml',
         'etc/cuems/master.ip', 'etc/cuems/master.lock', 'etc/cuems/net-mode.conf',
-        'etc/cuems/power-bridge.conf', 'home/cuems-admin/.ssh/authorized_keys', 'root/.bashrc')],
+        'etc/cuems/power-bridge.conf', 'home/cuems-admin/.ssh/authorized_keys', 'root/.bashrc',
+        'usr/local/sbin/companion-sync-udev')],
     'packages': PACKAGES,
 }
+
+
+def manifest_of(image):
+    """MANIFEST with the tree checksum of the Companion a good install of it has."""
+    return dict(MANIFEST, companion={
+        'version': '1+x', 'file': 'c.tar.gz', 'sha256': 'a' * 64,
+        'tree_sha256': image.companion})
 
 
 def findings(image, **options):
     options.setdefault('site_names', ['Villanueva'])
     options.setdefault('deny_uuids', ['99999999-8888-4777-8666-555555555555'])
     options.setdefault('org_key', ORG_KEY + '\n')
-    return check.check_tree(tree_mod.Tree(image.root), MANIFEST, **options)
+    manifest = options.pop('manifest', None) or manifest_of(image)
+    return check.check_tree(tree_mod.Tree(image.root), manifest, **options)
 
 
 def failures(image, **options):
@@ -481,7 +502,7 @@ def test_without_site_names_the_check_is_incomplete(sealed):
 
 def test_exit_codes(sealed, tmp_path, capsys):
     manifest = tmp_path / 'm.json'
-    manifest.write_text(json.dumps(MANIFEST))
+    manifest.write_text(json.dumps(manifest_of(sealed)))
     sites = tmp_path / 'sites'
     sites.write_text('Villanueva\n')
     key, uuids = tmp_path / 'org.pub', tmp_path / 'uuids'
@@ -668,8 +689,8 @@ def test_a_manifest_in_another_shape_is_refused(sealed, entry):
 
 
 def test_a_star_in_the_manifest_does_not_cross_directories(sealed):
-    manifest = {'generated': MANIFEST['generated'] + [{'path': 'opt/*', 'writer': 'x'}],
-                'packages': PACKAGES}
+    manifest = dict(manifest_of(sealed), generated=MANIFEST['generated'] + [
+        {'path': 'opt/*', 'writer': 'x'}])
     sealed.write('opt/one', 'x')
     sealed.write('opt/deep/er/two', 'x')
     report = check.check_tree(tree_mod.Tree(sealed.root), manifest, site_names=['Villanueva'],
@@ -913,3 +934,59 @@ def test_any_other_file_in_the_librarys_root_stays_for_the_check_to_say(image):
     seal.seal_tree(tree_mod.Tree(image.root))
     image.dpkg()
     assert any('opt/cuems_library/notes.txt' in f for f in failures(image))
+
+
+# --- Companion ---------------------------------------------------------------------
+
+def test_seal_takes_companions_identity_and_settings_and_keeps_its_folder(sealed):
+    """machid is random, made at its first start: kept, every box would have the same."""
+    assert not sealed.exists('var/lib/companion/machid')
+    assert not sealed.exists('var/lib/companion/v4.3')
+    assert (sealed.root / 'var/lib/companion').is_dir()
+    assert sealed.exists('opt/companion/companion-x64/companion_headless.sh')
+
+
+def test_the_pinned_companion_passes_although_no_package_owns_it(sealed):
+    assert failures(sealed) == []
+
+
+@pytest.mark.parametrize('spoil', [
+    lambda i: i.write('opt/companion/companion-x64/resources/main.js', 'changed'),
+    lambda i: i.write('opt/companion/companion-x64/extra.js', 'x'),
+    lambda i: (i.root / 'opt/companion/companion-x64/lib.so').unlink(),
+    lambda i: (i.root / 'opt/companion/companion-x64/companion_headless.sh').chmod(0o644)],
+    ids=['changed', 'added', 'missing', 'mode'])
+def test_a_companion_that_is_not_the_pinned_one_is_refused(sealed, spoil):
+    spoil(sealed)
+    found = failures(sealed)
+    assert any('/opt/companion' in f and 'pinned' in f for f in found), found
+
+
+def test_a_companion_the_manifest_does_not_name_is_refused(sealed):
+    assert any('/opt/companion/' in f and 'ownership' in f
+               for f in failures(sealed, manifest=MANIFEST))
+
+
+def test_a_disk_without_the_companion_of_the_manifest_is_refused(sealed):
+    shutil.rmtree(sealed.root / 'opt/companion')
+    assert any('/opt/companion' in f for f in failures(sealed))
+
+
+def test_a_companion_that_would_not_start_is_refused(sealed):
+    (sealed.root / 'etc/systemd/system/multi-user.target.wants/companion.service').unlink()
+    assert any('companion.service' in f for f in failures(sealed))
+
+
+def test_companions_settings_left_on_the_disk_are_refused(sealed):
+    sealed.write('var/lib/companion/machid', 'one-box-only')
+    assert any('/var/lib/companion' in f for f in failures(sealed))
+
+
+def test_the_tree_checksum_names_what_is_there_and_only_that(tmp_path):
+    (tmp_path / 'a/d').mkdir(parents=True)
+    (tmp_path / 'a/d/f').write_text('1')
+    tree = tree_mod.Tree(tmp_path)
+    first = tree_mod.tree_digest(tree, 'a')
+    assert len(first) == 64 and first == tree_mod.tree_digest(tree, 'a')
+    (tmp_path / 'a/d/f').rename(tmp_path / 'a/d/g')
+    assert tree_mod.tree_digest(tree, 'a') != first

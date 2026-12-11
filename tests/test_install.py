@@ -48,11 +48,19 @@ def package(tmp_path, name, source='released', content=None):
             'sha256': hashlib.sha256(data).hexdigest(), 'from': source}
 
 
+def bundle(tmp_path, content='companion'):
+    path = tmp_path / 'companion-installer-1+x.tar.gz'
+    path.write_bytes(content.encode())
+    return {'version': '1+x', 'file': path.name,
+            'sha256': hashlib.sha256(content.encode()).hexdigest(), 'tree_sha256': 'c' * 64}
+
+
 def manifest_for(tmp_path, **changes):
     data = {'id': 'base-bookworm-20260101.1', 'debian': ['openssh-server'], 'snapshot': '20260101T000000Z',
             'kernel': 'linux-image-6.1.0-1-amd64', 'debconf': ['a b/c boolean true'], 'gaps': [],
             'generated': [], 'packages': {},
-            'local': [package(tmp_path, n) for n in ('cuems-utils', 'cuems-common')]}
+            'local': [package(tmp_path, n) for n in ('cuems-utils', 'cuems-common')],
+            'companion': bundle(tmp_path)}
     data.update(changes)
     return data
 
@@ -77,7 +85,8 @@ def test_the_shipped_manifest_cannot_make_an_image_to_capture():
 
 @pytest.mark.parametrize('changes, word', [
     ({'gaps': [{'id': 'x', 'what': 'y'}]}, 'gap'),
-    ({'kernel': None}, 'kernel'), ({'snapshot': None}, 'snapshot')])
+    ({'kernel': None}, 'kernel'), ({'snapshot': None}, 'snapshot'),
+    ({'companion': None}, 'Companion')])
 def test_anything_missing_stops_a_capture_install(tmp_path, changes, word):
     assert any(word in r for r in mf.not_capturable(manifest_for(tmp_path, **changes)))
 
@@ -100,7 +109,12 @@ def test_the_companion_exception_is_not_needed_for_packages(tmp_path):
     {'local': [{'package': 'a', 'file': 'a.deb', 'sha256': 'short', 'version': '1',
                 'from': 'released'}]},
     {'local': [{'package': 'a', 'file': 'a.deb', 'sha256': '0' * 64, 'version': '1',
-                'from': 'somewhere'}]}])
+                'from': 'somewhere'}]},
+    {'companion': 'x'}, {'companion': {'version': '1'}},
+    {'companion': {'version': '1', 'file': '../c.tar.gz', 'sha256': '0' * 64,
+                   'tree_sha256': '0' * 64}},
+    {'companion': {'version': '1', 'file': 'c.tar.gz', 'sha256': '0' * 64,
+                   'tree_sha256': 'short'}}])
 def test_a_manifest_that_could_do_harm_or_means_nothing_is_refused(tmp_path, changes):
     """Its words end up in commands run as root on the box."""
     with pytest.raises(ValueError):
@@ -127,6 +141,23 @@ def test_a_missing_package_file_is_refused(tmp_path):
     (tmp_path / data['local'][1]['file']).unlink()
     with pytest.raises(install.Refused, match='not found'):
         install.find_packages(data, [tmp_path])
+
+
+def test_the_companion_bundle_is_found_and_matches_its_checksum(tmp_path):
+    data = manifest_for(tmp_path)
+    assert install.find_companion(data, [tmp_path]).name == data['companion']['file']
+    assert install.find_companion(dict(data, companion=None), [tmp_path]) is None
+    (tmp_path / data['companion']['file']).write_bytes(b'another')
+    with pytest.raises(install.Refused, match='checksum'):
+        install.find_companion(data, [tmp_path])
+    (tmp_path / data['companion']['file']).unlink()
+    with pytest.raises(install.Refused, match='not found'):
+        install.find_companion(data, [tmp_path])
+
+
+def test_a_trial_without_companion_copies_none(tmp_path):
+    commands = plan(tmp_path, trial=True, companion=None)
+    assert [c[0] for c in commands] == ['ssh', 'scp', 'scp', 'ssh']
 
 
 @pytest.mark.parametrize('host', ['localhost', 'root@localhost', '127.0.0.1', 'root@::1', '',
@@ -164,9 +195,10 @@ def test_a_capture_install_with_gaps_is_refused_before_anything_is_copied(tmp_pa
 
 def test_the_commands_copy_then_run_once_on_one_connection(tmp_path):
     commands = plan(tmp_path)
-    assert [c[0] for c in commands] == ['ssh', 'scp', 'scp', 'ssh']
-    # The manifest travels under a fixed name: its own never reaches a shell.
+    assert [c[0] for c in commands] == ['ssh', 'scp', 'scp', 'scp', 'ssh']
+    # They travel under fixed names: their own never reach a shell.
     assert commands[2][-1] == 'root@box.test:/root/recipe/manifest.json'
+    assert commands[3][-1] == 'root@box.test:/root/recipe/companion.tar.gz'
     run = commands[-1][-1]
     assert 'systemd-run' in run and '--wait' in run and '/root/recipe/on-box' in run
     assert 'cat /root/recipe/install.log' in run and '--trial' not in run
@@ -216,6 +248,8 @@ class Box:
         (stage / 'templates').mkdir()
         for e in manifest['local']:
             (stage / 'debs' / e['file']).write_bytes(b'x')
+        if manifest.get('companion'):
+            (stage / 'companion.tar.gz').write_bytes(b'x')
         for name in ('settings.xml', 'network_map.xml'):
             shutil.copy(REPO / 'recipe/templates' / name, stage / 'templates' / name)
         self.write('etc/cuems/net-mode.conf', 'NET_MODE=auto\nAP_ARMED=yes\n')
@@ -473,6 +507,47 @@ def test_packages_without_the_grub_picture_or_its_helper_fail_the_install(setup,
     assert not box.exists(BOOT_SCREEN_CFG)
 
 
+# --- Companion ---------------------------------------------------------------------
+
+def test_companion_is_installed_by_its_own_installer_after_the_packages(setup):
+    box, data = setup
+    go(box, data)
+    unpack = box.index('tar -xzf /root/recipe/companion.tar.gz')
+    script = box.index('bash /root/recipe/companion/install-companion.sh')
+    assert box.index('--no-install-recommends') < unpack < script
+
+
+def test_companion_is_stopped_with_the_rest(setup):
+    """Its installer starts it; a running one writes its identity again after the seal."""
+    box, data = setup
+    go(box, data)
+    script = box.index('install-companion.sh')
+    assert box.index('systemctl stop companion-udev-sync.path') > script
+    assert box.index('systemctl stop companion.service') > script
+
+
+def test_a_trial_manifest_without_companion_installs_none(setup):
+    box, data = setup
+    go(box, dict(data, companion=None), trial=True)
+    assert not any('tar' in c[0] or 'install-companion' in ' '.join(c) for c in box.commands)
+
+
+def test_a_companion_installer_that_fails_fails_the_install(setup):
+    box, data = setup
+    box.fail = 'install-companion.sh'
+    with pytest.raises(onbox.Failed, match='install-companion'):
+        go(box, data)
+
+
+def test_the_shipped_manifest_brings_companion_and_what_it_links_to():
+    """Its installer runs an apt-get of its own when one of these is missing: outside the
+    lock, and with recommends."""
+    data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
+    assert data['companion']['version'] == '1.0.4+companion-4.3.3'
+    assert {'libusb-1.0-0', 'libudev1', 'libfontconfig1'} <= set(data['debian'])
+    assert not any(g['id'] == 'companion' for g in data['gaps'])
+
+
 # --- the preseed -----------------------------------------------------------------------
 
 def render(**changes):
@@ -610,9 +685,9 @@ def test_a_released_package_must_come_from_the_released_directory(tmp_path):
     path = tmp_path / 'm.json'
     path.write_text(json.dumps(data))
     with pytest.raises(install.Refused, match='rc1_packages'):
-        install.plan('root@box.test', path, [elsewhere], trial=False, commit='abc',
+        install.plan('root@box.test', path, [elsewhere, tmp_path], trial=False, commit='abc',
                      token=TOKEN, check_repo=lambda p: None)
-    assert install.plan('root@box.test', path, [elsewhere], trial=True, commit='abc', token=TOKEN)
+    assert install.plan('root@box.test', path, [elsewhere, tmp_path], trial=True, commit='abc', token=TOKEN)
 
 
 @pytest.mark.parametrize('image_id', ['base-test', 'base-bookworm-2026.1', 'base-bookworm-20260101'])

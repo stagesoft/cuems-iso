@@ -32,7 +32,9 @@ STAGE = 'root/recipe'
 THEME = 'formitgo'
 # Started by the packages' install scripts; stopped so that the disk is left quiet.
 STOP = ('cuems-controller.target', 'cuems-node.target', 'cuems-videocomposer.service',
-        'cuems-editor.service', 'cuems-power-bridge.service', 'olad.service')
+        'cuems-editor.service', 'cuems-power-bridge.service', 'olad.service',
+        # The watcher first: it acts on what Companion writes.
+        'companion-udev-sync.path', 'companion.service')
 
 
 class Refused(Exception):
@@ -133,6 +135,20 @@ def boot_screen(root, must):
     must(['/usr/lib/cuems/bin/cuems-grub-quiet'])
 
 
+def companion(data, must):
+    """Install Companion (Stream Deck keys) with its own installer, as on any box.
+
+    It is no package: the manifest pins the bundle and what it leaves in /opt/companion.
+    The installer enables and starts it, so it makes an identity: the seal takes that out.
+    """
+    if not data.get('companion'):
+        return
+    bundle, folder = f'/{STAGE}/companion.tar.gz', f'/{STAGE}/companion'
+    must(['mkdir', '-p', folder])
+    must(['tar', '-xzf', bundle, '-C', folder, '--strip-components=1', '--no-same-owner'])
+    must(['bash', f'{folder}/install-companion.sh'])
+
+
 def behind_the_lock(run, locked, local):
     """name=version for each locked Debian package the disk holds at another version."""
     done = run(['dpkg-query', '-W', '-f=${Package}=${Version}\\n'], capture_output=True)
@@ -199,6 +215,7 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
         raise Failed('/etc/cuems/net-mode.conf is missing after the install')
     lines = [l for l in conf.read_text().splitlines() if not l.startswith('AP_ARMED=')]
     conf.write_text('\n'.join(lines + ['AP_ARMED=no']) + '\n')
+    companion(data, must)
     boot_screen(root, must)
 
     for unit in STOP:

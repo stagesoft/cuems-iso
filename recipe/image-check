@@ -76,6 +76,9 @@ VIDEO_DRIVERS = {
 }
 
 
+COMPANION_ENABLED = 'etc/systemd/system/multi-user.target.wants/companion.service'
+
+
 @dataclasses.dataclass
 class Finding:
     level: str      # FAIL, UNCHECKED or NOTE
@@ -117,9 +120,17 @@ class Disk:
         self.generated = [entry['path'] for entry in manifest.get('generated', [])]
         self.entries = list(tree.walk())
         self.files = [(rel, info) for rel, info in self.entries if stat.S_ISREG(info.st_mode)]
+        # Companion is no package. When it is, file by file, what the manifest pins, it is
+        # as good as one; when it is not, its files are looked at like any other.
+        self.companion = manifest.get('companion') or {}
+        self.companion_is_pinned = bool(self.companion) and \
+            imagetree.tree_digest(tree, imagetree.COMPANION) == self.companion.get('tree_sha256')
 
     def is_owned(self, rel):
         return canonical(rel) in self.owned
+
+    def is_pinned(self, rel):
+        return self.companion_is_pinned and rel.startswith(imagetree.COMPANION + '/')
 
     def is_listed(self, rel):
         # Part by part: a * never reaches into a deeper directory.
@@ -191,7 +202,8 @@ def check_keys(disk, report, org_key):
     always = ('etc/', 'home/', 'root/', 'opt/', 'var/lib/')
     skip = ('var/lib/dpkg/', 'var/lib/apt/')
     for rel, _ in disk.files:
-        if rel.startswith(skip):
+        # Companion's code holds the first line of a key as text.
+        if rel.startswith(skip) or disk.is_pinned(rel):
             continue
         if not rel.startswith(always) and disk.is_owned(rel):
             continue
@@ -323,7 +335,7 @@ def check_ownership(disk, report):
             continue
         if not any(rel.startswith(top + '/') for top in OWNED_TREES):
             continue
-        if disk.is_owned(rel) or disk.is_listed(rel):
+        if disk.is_owned(rel) or disk.is_listed(rel) or disk.is_pinned(rel):
             continue
         if rel in MADE_BY_PACKAGES and stat.S_ISLNK(info.st_mode) \
                 and os.readlink(disk.tree.path(rel)) == MADE_BY_PACKAGES[rel]:
@@ -348,6 +360,19 @@ def check_ownership(disk, report):
                             f'{name} is {version}, the manifest says {wanted[name]}')
     for name in sorted(set(wanted) - {n for n, (s, _) in states.items() if s.endswith(' installed')}):
         report.fail('ownership', 'var/lib/dpkg/status', f'the package {name} is missing')
+
+
+def check_companion(disk, report):
+    """Every image has Companion installed, ready to start, with no identity yet."""
+    tree = disk.tree
+    if disk.companion and not disk.companion_is_pinned:
+        report.fail('companion', imagetree.COMPANION,
+                    'not the files the manifest pinned (tree_sha256)')
+    if disk.companion and not tree.exists(COMPANION_ENABLED):
+        report.fail('companion', COMPANION_ENABLED, 'Companion would not start: not enabled')
+    if any(not stat.S_ISDIR(info.st_mode) for _, info in tree.walk(imagetree.COMPANION_STATE)):
+        report.fail('companion', imagetree.COMPANION_STATE,
+                    "one box's Companion identity and settings: seal empties it")
 
 
 def check_ready(disk, report):
@@ -441,7 +466,8 @@ def check_tree(tree, manifest, site_names=None, deny_uuids=None, org_key=None):
         return report
     for part, extra in ((check_identity, (deny_uuids,)), (check_keys, (org_key,)),
                         (check_accounts, ()), (check_client_data, (site_names,)),
-                        (check_development, ()), (check_ownership, ()), (check_ready, ())):
+                        (check_development, ()), (check_ownership, ()), (check_companion, ()),
+                        (check_ready, ())):
         try:
             part(disk, report, *extra)
         except imagetree.Escapes as e:
