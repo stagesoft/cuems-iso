@@ -82,7 +82,7 @@
       "version": "0.1.0-1",
       "file": "cuems-frontend_0.1.0-1_all.deb",
       "sha256": "8ca523bef940ac3ab7b923eb29df75d094cc3000671b56c95cc737ee0c35586b",
-      "from": "testing"
+      "from": "released"
     },
     {
       "package": "cuems-gradient-motiond",
