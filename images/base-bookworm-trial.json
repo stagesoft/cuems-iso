@@ -33,7 +33,12 @@
     "vainfo"
   ],
   "snapshot": "20261201T000000Z",
-  "kernel": null,
+  "kernel": {
+    "package": "linux-image-6.1.0-44-amd64",
+    "version": "6.1.164-1",
+    "snapshot": "20260501T000000Z",
+    "archive": "debian-security"
+  },
   "local": [
     {
       "package": "audiowaveform",
@@ -210,14 +215,6 @@
     {
       "id": "snapshot",
       "what": "no snapshot.debian.org date chosen: two installs may differ"
-    },
-    {
-      "id": "kernel",
-      "what": "the kernel is not chosen (D3: the newest 6.1 that passes the long runs on both rigs); a trial takes the one the installer brought"
-    },
-    {
-      "id": "jackd2",
-      "what": "which jackd2: Debian's (taken here) or the headless build"
     },
     {
       "id": "power-bridge",
@@ -826,8 +823,7 @@
       "libzvbi-common": "0.2.41-1+deb12u1",
       "libzvbi0": "0.2.41-1+deb12u1",
       "linux-base": "4.12.1~deb12u1",
-      "linux-image-6.1.0-50-amd64": "6.1.176-1",
-      "linux-image-amd64": "6.1.176-1",
+      "linux-image-6.1.0-44-amd64": "6.1.164-1",
       "locales": "2.36-9+deb12u14",
       "login": "1:4.13+dfsg1-1+deb12u2",
       "logrotate": "3.21.0-1",

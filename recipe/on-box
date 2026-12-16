@@ -18,6 +18,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -62,6 +63,81 @@ def sources(snapshot):
             f'deb [check-valid-until=no] {base}/debian/{snapshot}/ bookworm-updates {parts}\n'
             f'deb [check-valid-until=no] {base}/debian-security/{snapshot}/ '
             f'bookworm-security {parts}\n')
+
+
+# Where the kernel alone is fetched from its own snapshot: an apt of its own (sources, lists),
+# so that no other package can come from that snapshot (plan, D3).
+KERNEL_APT = f'{STAGE}/kernel-apt'
+# Debian asks before removing the kernel that runs (the installer's, during the install), and
+# an unattended apt takes the default answer, which is to abort.
+KEEP_REMOVING = 'linux-base linux-base/removing-running-kernel boolean false'
+# Debian's answer again once the install's purge is done: on a box, removing the kernel that
+# runs (its only one) must still stop.
+ABORT_REMOVING = 'linux-base linux-base/removing-running-kernel boolean true'
+
+
+def kernel_source(kernel):
+    """The one apt line of the kernel's own snapshot (plan, D3)."""
+    suite = 'bookworm-security' if kernel['archive'] == 'debian-security' else 'bookworm'
+    return (f'deb [check-valid-until=no] http://snapshot.debian.org/archive/{kernel["archive"]}/'
+            f'{kernel["snapshot"]}/ {suite} main\n')
+
+
+def fetch_kernel(root, kernel, must, environment):
+    """Download the kernel at its exact version from its own snapshot, with an apt that sees
+    that snapshot only: apt checks the file against the snapshot's signed index. The image's
+    apt never sees that snapshot, so the kernel's dependencies come from the image's own."""
+    base = root / KERNEL_APT
+    write(root, f'{KERNEL_APT}/sources.list', kernel_source(kernel))
+    for sub in ('parts', 'lists/partial', 'debs'):
+        (base / sub).mkdir(parents=True, exist_ok=True)
+    own = ['-o', f'Dir::Etc::SourceList={base}/sources.list',
+           '-o', f'Dir::Etc::SourceParts={base}/parts',
+           '-o', f'Dir::State::Lists={base}/lists']
+    must(['apt-get', *own, 'update'], env=environment)
+    must(['apt-get', *own, 'download', f'{kernel["package"]}={kernel["version"]}'],
+         env=environment, cwd=str(base / 'debs'))
+    found = sorted((base / 'debs').glob(f'{kernel["package"]}_*.deb'))
+    if len(found) != 1:
+        raise Failed(f'apt download left {len(found)} files for {kernel["package"]}, not one')
+    return str(found[0])
+
+
+def installed_kernels(run):
+    """The kernel packages dpkg has installed: the image's, the installer's, the metapackage."""
+    done = run(['dpkg-query', '-W', '-f=${Package} ${Status}\\n', 'linux-image-*'],
+               capture_output=True)
+    if done.returncode != 0:
+        raise Failed(f'dpkg-query cannot list the kernels ({done.returncode}): '
+                     f'{(getattr(done, "stderr", "") or "").strip()[-500:]}')
+    return [line.split()[0] for line in (done.stdout or '').splitlines()
+            if line.endswith(' installed') and ' ok ' in line]
+
+
+def only_the_kernel(root, data, must, run, environment):
+    """Remove every other kernel and the metapackage, so nothing moves the box to another ABI,
+    and the extra source with them, so the image's apt sees its own snapshot only."""
+    keep = manifest.kernel_package(data)
+    # A metapackage named here would go with the kernel it depends on: the box would boot
+    # nothing. Only a kernel with its ABI in the name is kept alone.
+    if not re.fullmatch(r'linux-image-\d[\w.+-]*', keep or ''):
+        raise Failed(f'"{keep}" is not a kernel with its ABI in the name: '
+                     'refusing to remove the other kernels')
+    if keep not in installed_kernels(run):
+        raise Failed(f'{keep} is not installed after the install')
+    others = [k for k in installed_kernels(run) if k != keep]
+    if others:
+        selections = root / STAGE / 'kernel.selections'
+        write(root, f'{STAGE}/kernel.selections', KEEP_REMOVING + '\n')
+        must(['debconf-set-selections', str(selections)])
+        try:
+            must(['apt-get', '-y', 'purge', *others], env=environment)
+        finally:
+            write(root, f'{STAGE}/kernel.selections', ABORT_REMOVING + '\n')
+            must(['debconf-set-selections', str(selections)])
+    left = installed_kernels(run)
+    if left != [keep]:
+        raise Failed(f'the kernels installed are {" ".join(left) or "none"}, not {keep} alone')
 
 
 def partitions_after_root(root, run):
@@ -183,6 +259,7 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
     write(root, 'etc/initramfs-tools/conf.d/cuems-modules', 'MODULES=most\n')
     if data.get('snapshot'):
         write(root, 'etc/apt/sources.list', sources(data['snapshot']))
+    kernel = data.get('kernel')
     if data.get('debconf'):
         selections = root / STAGE / 'debconf.selections'
         write(root, f'{STAGE}/debconf.selections', ''.join(f'{l}\n' for l in data['debconf']))
@@ -197,8 +274,13 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
     if data.get('snapshot') and behind:
         must(['apt-get', '-y', '--allow-downgrades', '-o', 'Dpkg::Options::=--force-confdef',
               '-o', 'Dpkg::Options::=--force-confold', 'install', *behind], env=environment)
-    wanted = list(data['debian']) + ([data['kernel']] if data.get('kernel') else [])
+    # A kernel with its own snapshot comes as a file fetched from it; its dependencies, like
+    # every other package, from the image's snapshot.
+    named = kernel if isinstance(kernel, str) else None
+    wanted = list(data['debian']) + ([named] if named else [])
     local = [str(pathlib.Path('/') / STAGE / 'debs' / e['file']) for e in data['local']]
+    if isinstance(kernel, dict):
+        local.append(fetch_kernel(root, kernel, must, environment))
     must(['apt-get', '-y', '--no-install-recommends', '-o', 'Dpkg::Options::=--force-confdef',
           '-o', 'Dpkg::Options::=--force-confold', 'install', *wanted, *local], env=environment)
 
@@ -217,6 +299,10 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
     conf.write_text('\n'.join(lines + ['AP_ARMED=no']) + '\n')
     companion(data, must)
     boot_screen(root, must)
+    # Last: the boot files were made for every installed kernel; removing the others runs
+    # update-grub again through the kernel hooks.
+    if kernel:
+        only_the_kernel(root, data, must, run, environment)
 
     for unit in STOP:
         run(['systemctl', 'stop', unit])

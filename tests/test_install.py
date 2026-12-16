@@ -80,8 +80,11 @@ def test_the_shipped_manifest_is_well_formed_and_declares_what_is_missing():
 def test_the_shipped_manifest_cannot_make_an_image_to_capture():
     data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
     reasons = mf.not_capturable(data)
-    # Every package is released since cuems-common 1.3.0-33 (2026-12-16); the open choices still stop it.
-    assert any('kernel' in r for r in reasons) and any('snapshot' in r for r in reasons)
+    # Every package is released since cuems-common 1.3.0-33 and the kernel is chosen (D3,
+    # 2026-12-16); the open choices still stop it.
+    assert any('snapshot' in r for r in reasons)
+    assert not any('kernel' in r for r in reasons)
+    assert mf.kernel_package(data) == 'linux-image-6.1.0-44-amd64'
 
 
 @pytest.mark.parametrize('changes, word', [
@@ -243,6 +246,11 @@ class Box:
         self.grub_picture = True
         self.grub_helper = True
         self.write('etc/debian_version', '12.9\n')
+        # What the installer leaves: its kernel and the metapackage. A purge takes them away
+        # unless keep_kernels says the removal fails.
+        self.kernels = ['linux-image-6.1.0-50-amd64', 'linux-image-amd64']
+        self.keep_kernels = False
+        self.kernels_unreadable = False
         self.write('etc/cuems-build-box', TOKEN + '\n')
         stage = self.root / 'root/recipe'
         (stage / 'debs').mkdir(parents=True)
@@ -279,6 +287,17 @@ class Box:
         line = ' '.join(argv)
         if self.fail and self.fail in line:
             return subprocess.CompletedProcess(argv, 1, '', 'boom')
+        if argv[0] == 'dpkg-query' and argv[-1] == 'linux-image-*' and self.kernels_unreadable:
+            return subprocess.CompletedProcess(argv, 2, '', 'dpkg: database locked')
+        if argv[0] == 'dpkg-query' and argv[-1] == 'linux-image-*':
+            return subprocess.CompletedProcess(
+                argv, 0, ''.join(f'{k} install ok installed\n' for k in self.kernels)
+                + 'linux-image-6.1.0-50-amd64-unsigned unknown ok not-installed\n', '')
+        if argv[0] == 'apt-get' and 'download' in argv:
+            name, version = argv[-1].split('=')
+            pathlib.Path(kwargs['cwd'], f'{name}_{version}_amd64.deb').write_text('deb')
+        if argv[:3] == ['apt-get', '-y', 'purge'] and not self.keep_kernels:
+            self.kernels = [k for k in self.kernels if k not in argv[3:]]
         if argv[0] == 'findmnt':
             return subprocess.CompletedProcess(argv, 0, '/dev/sda2\n', '')
         if argv[0] == 'lsblk':
@@ -288,6 +307,10 @@ class Box:
                                                'install ok installed' if self.installed else '', '')
         if argv[:2] == ['apt-get', 'install'] or ('apt-get' in argv and 'install' in argv):
             self.installed = True
+            for word in argv:
+                name = pathlib.PurePath(word).name.split('_')[0].split('=')[0]
+                if name.startswith('linux-image-') and name not in self.kernels:
+                    self.kernels.append(name)
             self.at_install = {'image-release': self.exists('etc/cuems/image-release')}
             if self.theme_in_packages:
                 self.write('usr/share/plymouth/themes/formitgo/formitgo.plymouth', '[Plymouth Theme]\n')
@@ -895,3 +918,121 @@ def test_the_settings_template_carries_the_audio_mixer():
     mixer = ET.parse(template).getroot().find('./Settings/node/audiomixer')
     assert mixer is not None
     assert (mixer.findtext('path') or '').strip() == '/usr/bin/jack-volume'
+
+
+# --- the kernel (plan, D3: the fleet's kernel, from the snapshot that still has it) ---------
+
+FLEET_KERNEL = {'package': 'linux-image-6.1.0-44-amd64', 'version': '6.1.164-1',
+                'snapshot': '20260501T000000Z', 'archive': 'debian-security'}
+
+
+def test_a_kernel_with_its_own_snapshot_is_well_formed(tmp_path):
+    mf.validate(manifest_for(tmp_path, kernel=dict(FLEET_KERNEL)))
+    assert mf.kernel_package(manifest_for(tmp_path, kernel=dict(FLEET_KERNEL))) == FLEET_KERNEL['package']
+    assert mf.kernel_package(manifest_for(tmp_path)) == 'linux-image-6.1.0-1-amd64'
+
+
+@pytest.mark.parametrize('change', [
+    {'archive': 'ubuntu'}, {'snapshot': 'yesterday'}, {'version': 'x; rm -rf /'},
+    {'package': 'linux image'}, {'extra': 'word'}])
+def test_a_kernel_object_with_a_wrong_word_is_refused(tmp_path, change):
+    with pytest.raises(ValueError):
+        mf.validate(manifest_for(tmp_path, kernel={**FLEET_KERNEL, **change}))
+
+
+def test_the_fleet_kernel_comes_at_its_exact_version_from_its_own_snapshot(tmp_path):
+    data = manifest_for(tmp_path, kernel=dict(FLEET_KERNEL))
+    box = Box(tmp_path / 'box', data)
+    go(box, data)
+    own = box.root / onbox.KERNEL_APT
+    assert (own / 'sources.list').read_text() == (
+        'deb [check-valid-until=no] http://snapshot.debian.org/archive/'
+        'debian-security/20260501T000000Z/ bookworm-security main\n')
+    # Only the kernel's own apt sees that snapshot: the image's sources never name it.
+    assert '20260501' not in box.read('etc/apt/sources.list')
+    assert not any('20260501' in p.read_text() for p in (box.root / 'etc/apt').rglob('*.list'))
+    fetch = [c for c in box.commands if c[0] == 'apt-get' and f'Dir::State::Lists={own}/lists' in c]
+    assert [c[-1] for c in fetch] == ['update', 'linux-image-6.1.0-44-amd64=6.1.164-1']
+    assert all(f'Dir::Etc::SourceList={own}/sources.list' in c
+               and f'Dir::Etc::SourceParts={own}/parts' in c for c in fetch)
+    # Installed as that file, in the one install with everything else; never by name, so
+    # apt cannot take it (or anything else) from another source.
+    install_line = next(c for c in box.commands if c[0] == 'apt-get' and '--no-install-recommends' in c)
+    assert str(own / 'debs' / 'linux-image-6.1.0-44-amd64_6.1.164-1_amd64.deb') in install_line
+    assert not any(w.startswith('linux-image-6.1.0-44-amd64=') for w in install_line)
+    assert box.index('download') < box.commands.index(install_line)
+    # The installer's kernel and the metapackage go, after the boot files, with the question
+    # about the running kernel answered first.
+    purge = box.index('apt-get -y purge')
+    assert set(box.commands[purge][3:]) == {'linux-image-6.1.0-50-amd64', 'linux-image-amd64'}
+    assert box.index('update-grub') < next(
+        i for i, c in enumerate(box.commands)
+        if c[0] == 'debconf-set-selections' and c[-1].endswith('/kernel.selections')) < purge
+    # Debian's answer is put back after the purge: the image ships it.
+    answers = [i for i, c in enumerate(box.commands)
+               if c[0] == 'debconf-set-selections' and c[-1].endswith('/kernel.selections')]
+    assert len(answers) == 2 and answers[0] < purge < answers[1]
+    assert box.read(f'{onbox.STAGE}/kernel.selections') == onbox.ABORT_REMOVING + '\n'
+    assert box.kernels == ['linux-image-6.1.0-44-amd64']
+
+
+def test_a_kernel_download_that_leaves_no_file_fails_the_install(tmp_path):
+    data = manifest_for(tmp_path, kernel=dict(FLEET_KERNEL))
+    box = Box(tmp_path / 'box', data)
+    run = box.run
+    box.run = lambda argv, **kw: (subprocess.CompletedProcess(argv, 0, '', '')
+                                  if 'download' in argv else run(argv, **kw))
+    with pytest.raises(onbox.Failed, match='left 0 files'):
+        go(box, data)
+
+
+def test_a_kernel_that_will_not_go_fails_the_install(tmp_path):
+    data = manifest_for(tmp_path, kernel=dict(FLEET_KERNEL))
+    box = Box(tmp_path / 'box', data)
+    box.keep_kernels = True
+    with pytest.raises(onbox.Failed, match='not linux-image-6.1.0-44-amd64 alone'):
+        go(box, data)
+
+
+def test_a_kernel_named_by_package_alone_still_installs_and_keeps_one_kernel(setup):
+    box, data = setup
+    go(box, data)
+    assert not (box.root / onbox.KERNEL_APT).exists()
+    assert box.kernels == ['linux-image-6.1.0-1-amd64']
+
+
+@pytest.mark.parametrize('kernel', ['linux-image-amd64', 'linux-image-rt-amd64'])
+def test_a_metapackage_named_as_the_kernel_is_refused_by_the_manifest(tmp_path, kernel):
+    with pytest.raises(ValueError, match='not a metapackage'):
+        mf.validate(manifest_for(tmp_path, kernel=kernel))
+    with pytest.raises(ValueError):
+        mf.validate(manifest_for(tmp_path, kernel={**FLEET_KERNEL, 'package': kernel}))
+
+
+def test_the_kernel_check_on_the_box_still_refuses_a_metapackage(tmp_path):
+    # A backstop behind the manifest: only_the_kernel itself refuses before removing anything.
+    data = manifest_for(tmp_path)
+    data['kernel'] = 'linux-image-amd64'
+    box = Box(tmp_path / 'box', data)
+    with pytest.raises(onbox.Failed, match='not a kernel with its ABI in the name'):
+        onbox.only_the_kernel(box.root, data, lambda a, **k: box.run(a, **k), box.run, {})
+    assert not any(c[:3] == ['apt-get', '-y', 'purge'] for c in box.commands)
+
+
+def test_the_answer_is_put_back_when_the_purge_fails(tmp_path):
+    data = manifest_for(tmp_path, kernel=dict(FLEET_KERNEL))
+    box = Box(tmp_path / 'box', data)
+    box.fail = 'apt-get -y purge'
+    with pytest.raises(onbox.Failed):
+        go(box, data)
+    assert box.read(f'{onbox.STAGE}/kernel.selections') == onbox.ABORT_REMOVING + '\n'
+    assert box.commands[-1][0] == 'debconf-set-selections'
+
+
+def test_kernels_that_cannot_be_listed_fail_the_install(tmp_path):
+    data = manifest_for(tmp_path, kernel=dict(FLEET_KERNEL))
+    box = Box(tmp_path / 'box', data)
+    box.kernels_unreadable = True
+    with pytest.raises(onbox.Failed, match='cannot list the kernels'):
+        go(box, data)
+    assert not any(c[:3] == ['apt-get', '-y', 'purge'] for c in box.commands)

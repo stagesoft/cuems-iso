@@ -17,12 +17,17 @@ BUNDLE = re.compile(r'[A-Za-z0-9][A-Za-z0-9+.~_-]*\.tar\.gz')
 SHA256 = re.compile(r'[0-9a-f]{64}')
 VERSION = re.compile(r'[0-9][A-Za-z0-9.+~:-]*')
 SNAPSHOT = re.compile(r'\d{8}T\d{6}Z')
+# A kernel with its ABI in the name: the recipe removes every other kernel, and a metapackage
+# (linux-image-amd64) would go with the kernel it depends on.
+KERNEL_NAME = re.compile(r'linux-image-\d[a-z0-9+.-]*')
 # The build box carries a mark with this shape, made for one build.
 TOKEN = re.compile(r'[0-9a-f]{32}')
 TOKEN_FILE = 'etc/cuems-build-box'
 DATED_ID = re.compile(r'base-bookworm-\d{8}\.\d+')
 # released: what the plan allows in an image. testing and trial: rigs only.
 SOURCES = ('released', 'testing', 'trial')
+# Where a kernel that the image's snapshot no longer has may come from (plan, D3).
+KERNEL_ARCHIVES = ('debian', 'debian-security')
 
 
 def _need(condition, what):
@@ -42,8 +47,20 @@ def validate(data):
           '"debian" must be a list of package names')
     _need(data.get('snapshot') is None or _matches(SNAPSHOT, data['snapshot']),
           '"snapshot" is a snapshot.debian.org time such as 20260101T000000Z, or null')
-    _need(data.get('kernel') is None or _matches(NAME, data['kernel']),
-          '"kernel" is a package name, or null')
+    kernel = data.get('kernel')
+    if isinstance(kernel, dict):
+        # The fleet's kernel, which the image's snapshot may no longer carry: its exact
+        # version, from the snapshot and archive that do (plan, D3).
+        for key, pattern in (('package', KERNEL_NAME), ('version', VERSION), ('snapshot', SNAPSHOT)):
+            _need(_matches(pattern, kernel.get(key)), f'bad "{key}" in "kernel"')
+        _need(kernel.get('archive') in KERNEL_ARCHIVES,
+              f'the "archive" of "kernel" is one of {KERNEL_ARCHIVES}')
+        _need(set(kernel) == {'package', 'version', 'snapshot', 'archive'},
+              '"kernel" has package, version, snapshot and archive, nothing else')
+    else:
+        _need(kernel is None or _matches(KERNEL_NAME, kernel),
+              '"kernel" is a kernel package with its ABI in the name (not a metapackage), '
+              'an object with its own snapshot, or null')
     debconf = data.get('debconf', [])
     _need(isinstance(debconf, list) and all(
         isinstance(l, str) and '\n' not in l and len(l.split()) >= 3 for l in debconf),
@@ -69,6 +86,12 @@ def validate(data):
     gaps = data.get('gaps', [])
     _need(isinstance(gaps, list) and all(isinstance(g, dict) and g.get('id') and g.get('what')
                                          for g in gaps), '"gaps" entries need "id" and "what"')
+
+
+def kernel_package(data):
+    """The name of the manifest's kernel package, or None."""
+    kernel = data.get('kernel')
+    return kernel.get('package') if isinstance(kernel, dict) else kernel
 
 
 def not_capturable(data):
