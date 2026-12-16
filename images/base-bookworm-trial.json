@@ -54,7 +54,7 @@
       "version": "1.3.0-33",
       "file": "cuems-common_1.3.0-33_all.deb",
       "sha256": "e7a2930aec68e9ba5377679a9b661844dc4dd9c1983b00ef263a25e169ed1235",
-      "from": "testing"
+      "from": "released"
     },
     {
       "package": "cuems-dmxplayer",
