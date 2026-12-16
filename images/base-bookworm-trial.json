@@ -142,9 +142,9 @@
     },
     {
       "package": "libmtcmaster",
-      "version": "0.0.2-1",
-      "file": "libmtcmaster_0.0.2-1_amd64.deb",
-      "sha256": "c6b651d9bb1317b38e9d84e21e125ac25e8ca92d833fa2e4cb39ca4cb728c958",
+      "version": "0.0.2-2",
+      "file": "libmtcmaster_0.0.2-2_amd64.deb",
+      "sha256": "37b551bd68a5130912a6dbff245f1d143a9fcb4153ea96267ca6f9097536f6ed",
       "from": "released"
     },
     {
@@ -623,7 +623,7 @@
       "libmount1": "2.38.1-5+deb12u3",
       "libmp3lame0": "3.100-6",
       "libmpg123-0": "1.31.2-1+deb12u1",
-      "libmtcmaster": "0.0.2-1",
+      "libmtcmaster": "0.0.2-2",
       "libmysofa1": "1.3.1~dfsg0-1",
       "libncurses6": "6.4-4",
       "libncursesw6": "6.4-4",
