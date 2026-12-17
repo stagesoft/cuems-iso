@@ -80,11 +80,11 @@ def test_the_shipped_manifest_is_well_formed_and_declares_what_is_missing():
 def test_the_shipped_manifest_cannot_make_an_image_to_capture():
     data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
     reasons = mf.not_capturable(data)
-    # Every package is released since cuems-common 1.3.0-33 and the kernel is chosen (D3,
-    # 2026-12-16); the open choices still stop it.
+    # Every package is released since cuems-common 1.3.0-33 and the kernel is chosen (D3:
+    # -50 for FormitGo 1.0, 2026-12-17); the open choices still stop it.
     assert any('snapshot' in r for r in reasons)
     assert not any('kernel' in r for r in reasons)
-    assert mf.kernel_package(data) == 'linux-image-6.1.0-44-amd64'
+    assert mf.kernel_package(data) == 'linux-image-6.1.0-50-amd64'
 
 
 @pytest.mark.parametrize('changes, word', [
