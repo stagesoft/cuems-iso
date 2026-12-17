@@ -48,7 +48,11 @@ kernel line cuems-common also keeps the last splash picture on the screen until 
 video compositor shows, and tty1 has no login (the other consoles do: Alt+F2; the cursor is
 off on all of them, `setterm --cursor on` brings it back).
 
-**Companion** (Stream Deck keys) is in every image, installed and enabled. It is no
+**Companion** (Stream Deck keys) and the **power bridge** are not in the FormitGo 1.0
+image: a site that uses them gets them installed when it is commissioned (Ion
+2026-12-17). The image keeps the three libraries Companion's installer would otherwise
+fetch with apt (`libusb-1.0-0`, `libudev1`, `libfontconfig1`), because the boxes take no
+updates. The recipe can still put Companion in an image: it is no
 package: the manifest's `companion` pins the installer bundle (`sha256`) and the files
 it leaves in `/opt/companion` (`tree_sha256`), and the box side runs the bundle's own
 `install-companion.sh`. The standard keys (cuems-fleet `bin/companion-standard`) are

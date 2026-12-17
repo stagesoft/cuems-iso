@@ -113,13 +113,6 @@
       "from": "released"
     },
     {
-      "package": "cuems-power-bridge",
-      "version": "0.3.2-3",
-      "file": "cuems-power-bridge_0.3.2-3_all.deb",
-      "sha256": "fd0a4d04144953d7b754a077e6360fd8436056a887a2b2534702c4b00c87e45a",
-      "from": "released"
-    },
-    {
       "package": "cuems-thermalmon",
       "version": "0.1.6-1",
       "file": "cuems-thermalmon_0.1.6-1_all.deb",
@@ -197,24 +190,10 @@
       "from": "released"
     }
   ],
-  "companion": {
-    "version": "1.0.4+companion-4.3.3",
-    "file": "cuems-companion-installer-1.0.4+companion-4.3.3.tar.gz",
-    "sha256": "c4053be9eab8430a841a5e8357ccb1264170050ca3331e003de8d692109b6c15",
-    "tree_sha256": "ef9ff6f479b6d59fdcf18572427da67365ec6d64c9d45885d7100cca430c3ec2"
-  },
   "debconf": [
     "jackd2 jackd/tweak_rt_limits boolean true"
   ],
   "gaps": [
-    {
-      "id": "snapshot",
-      "what": "no snapshot.debian.org date chosen: two installs may differ"
-    },
-    {
-      "id": "power-bridge",
-      "what": "whether a box is born with the power bridge enabled"
-    },
     {
       "id": "generated",
       "what": "the list of generated files is a first guess: no real install has been checked"
@@ -248,14 +227,6 @@
     {
       "path": "etc/cuems/net-mode.conf",
       "writer": "cuems-common postinst"
-    },
-    {
-      "path": "etc/cuems/power-bridge.conf",
-      "writer": "cuems-power-bridge postinst"
-    },
-    {
-      "path": "usr/local/sbin/companion-sync-udev",
-      "writer": "cuems-companion-installer"
     },
     {
       "path": "home/cuems-admin/.ssh/authorized_keys",
@@ -325,7 +296,6 @@
       "cuems-jack-volume": "0.1.0-1",
       "cuems-midi-connector": "0.1.0-2",
       "cuems-nodeconf": "0.1.0-9",
-      "cuems-power-bridge": "0.3.2-3",
       "cuems-thermalmon": "0.1.6-1",
       "cuems-utils": "0.1.0rc18",
       "cuems-videocomposer": "0.1.2-16",

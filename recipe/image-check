@@ -363,7 +363,8 @@ def check_ownership(disk, report):
 
 
 def check_companion(disk, report):
-    """Every image has Companion installed, ready to start, with no identity yet."""
+    """When the manifest names Companion: installed as pinned, ready to start, with no
+    identity yet. FormitGo 1.0 has none (installed per site, Ion 2026-12-17)."""
     tree = disk.tree
     if disk.companion and not disk.companion_is_pinned:
         report.fail('companion', imagetree.COMPANION,

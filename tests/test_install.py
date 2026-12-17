@@ -80,17 +80,18 @@ def test_the_shipped_manifest_is_well_formed_and_declares_what_is_missing():
 def test_the_shipped_manifest_cannot_make_an_image_to_capture():
     data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
     reasons = mf.not_capturable(data)
-    # Every package is released since cuems-common 1.3.0-33 and the kernel is chosen (D3:
-    # -50 for FormitGo 1.0, 2026-12-17); the open choices still stop it.
-    assert any('snapshot' in r for r in reasons)
+    # Every package is released since cuems-common 1.3.0-33, the kernel is chosen (D3:
+    # -50 for FormitGo 1.0, 2026-12-17) and so is the snapshot (20261201, 2026-12-17); the
+    # gaps still open stop it.
+    assert any('generated' in r for r in reasons)
+    assert not any('snapshot' in r for r in reasons)
     assert not any('kernel' in r for r in reasons)
     assert mf.kernel_package(data) == 'linux-image-6.1.0-50-amd64'
 
 
 @pytest.mark.parametrize('changes, word', [
     ({'gaps': [{'id': 'x', 'what': 'y'}]}, 'gap'),
-    ({'kernel': None}, 'kernel'), ({'snapshot': None}, 'snapshot'),
-    ({'companion': None}, 'Companion')])
+    ({'kernel': None}, 'kernel'), ({'snapshot': None}, 'snapshot')])
 def test_anything_missing_stops_a_capture_install(tmp_path, changes, word):
     assert any(word in r for r in mf.not_capturable(manifest_for(tmp_path, **changes)))
 
@@ -103,6 +104,11 @@ def test_a_package_that_is_not_released_stops_a_capture_install(tmp_path):
 
 def test_the_companion_exception_is_not_needed_for_packages(tmp_path):
     assert mf.not_capturable(manifest_for(tmp_path)) == []
+
+
+def test_an_image_without_companion_may_be_captured(tmp_path):
+    """Companion and the power bridge are installed per site (Ion 2026-12-17)."""
+    assert mf.not_capturable(manifest_for(tmp_path, companion=None)) == []
 
 
 @pytest.mark.parametrize('changes', [
@@ -563,11 +569,14 @@ def test_a_companion_installer_that_fails_fails_the_install(setup):
         go(box, data)
 
 
-def test_the_shipped_manifest_brings_companion_and_what_it_links_to():
-    """Its installer runs an apt-get of its own when one of these is missing: outside the
-    lock, and with recommends."""
+def test_the_shipped_manifest_brings_neither_companion_nor_the_bridge_but_what_it_links_to():
+    """Both are installed per site (Ion 2026-12-17). Companion's installer runs an apt-get
+    of its own when one of these is missing, and the boxes have no updates: they stay."""
     data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
-    assert data['companion']['version'] == '1.0.4+companion-4.3.3'
+    assert not data.get('companion')
+    assert not any(e['package'] == 'cuems-power-bridge' for e in data['local'])
+    assert 'cuems-power-bridge' not in data['packages']
+    assert not any(g['id'] in ('power-bridge', 'snapshot') for g in data['gaps'])
     assert {'libusb-1.0-0', 'libudev1', 'libfontconfig1'} <= set(data['debian'])
     assert not any(g['id'] == 'companion' for g in data['gaps'])
 

@@ -103,8 +103,6 @@ def not_capturable(data):
         reasons.append('no kernel is named')
     if not data.get('snapshot'):
         reasons.append('no apt snapshot is named')
-    if not data.get('companion'):
-        reasons.append('no Companion is named: every image has it installed')
     reasons += [f'{e["package"]} {e["version"]} comes from {e["from"]}, not from a release'
                 for e in data.get('local', []) if e['from'] != 'released']
     return reasons
