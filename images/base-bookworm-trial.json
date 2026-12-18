@@ -193,16 +193,7 @@
   "debconf": [
     "jackd2 jackd/tweak_rt_limits boolean true"
   ],
-  "gaps": [
-    {
-      "id": "generated",
-      "what": "the list of generated files is a first guess: no real install has been checked"
-    },
-    {
-      "id": "packages",
-      "what": "the full package list comes from the first install (recipe/lock)"
-    }
-  ],
+  "gaps": [],
   "generated": [
     {
       "path": "etc/cuems/image-release",

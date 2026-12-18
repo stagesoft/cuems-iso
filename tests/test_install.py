@@ -67,10 +67,9 @@ def manifest_for(tmp_path, **changes):
 
 # --- the manifest -----------------------------------------------------------------
 
-def test_the_shipped_manifest_is_well_formed_and_declares_what_is_missing():
+def test_the_shipped_manifest_is_well_formed():
     data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
     mf.validate(data)
-    assert data['gaps'], 'a trial manifest with no gap would be taken for a real one'
     names = {e['package'] for e in data['local']}
     assert 'cuems-midiconnector' not in names and 'xjadeo' not in names
     for need in ('cloud-guest-utils', 'gdisk', 'isc-dhcp-client', 'openssh-server', 'python3'):
@@ -81,11 +80,10 @@ def test_the_shipped_manifest_cannot_make_an_image_to_capture():
     data = json.loads((REPO / 'images/base-bookworm-trial.json').read_text())
     reasons = mf.not_capturable(data)
     # Every package is released since cuems-common 1.3.0-33, the kernel is chosen (D3:
-    # -50 for FormitGo 1.0, 2026-12-17) and so is the snapshot (20261201, 2026-12-17); the
-    # gaps still open stop it.
-    assert any('generated' in r for r in reasons)
-    assert not any('snapshot' in r for r in reasons)
-    assert not any('kernel' in r for r in reasons)
+    # -50 for FormitGo 1.0, 2026-12-17) and so is the snapshot (20261201, 2026-12-17). The
+    # last gaps closed on 2026-12-18: three sealed disks held the locked packages and no
+    # file outside "generated". Only the undated id stops it now.
+    assert len(reasons) == 1 and 'image id' in reasons[0]
     assert mf.kernel_package(data) == 'linux-image-6.1.0-50-amd64'
 
 

@@ -11,9 +11,9 @@ build box, sealed, captured with Clonezilla, and written to every FormitGo box.
 The image holds no identity; each box makes its own at its first boot
 (cuems-common, `docs/first-boot.md`).
 
-**State: written, never run on a box.** Everything is tested on made-up file
-trees only. The one manifest is a **trial** one: it declares what is still
-missing, and the install refuses to make an image to capture while anything is.
+**State: installed and sealed on real boxes, never captured.** The one manifest
+is a **trial** one. Its gaps are closed; its id has no date, so the install still
+refuses to make an image to capture from it.
 
 ## The order of an image
 
@@ -163,19 +163,14 @@ The manifest is a JSON file with:
 
 ## Not verified
 
-- The preseed on a real installer (debconf accepts its syntax; the partition
-  recipe has not run).
-- The install on a real box. That the whole package set installs together was
-  only simulated with apt against Debian 12's indexes.
-- That `image-check` raises no false alarm on a real install: it has only seen
-  made-up trees.
-- That the live system used for sealing has `python3`.
-- The lock lines of the video drivers (`va-driver-all`, `intel-media-va-driver`,
-  `i965-va-driver`, `mesa-va-drivers`, `libigdgmm12`, `libva-wayland2`, `vainfo`)
-  and of `curl` and `jq` (with `libjq1`, `libonig5`)
-  were read from Debian 12's indexes, not from an install: the next `recipe/lock`
-  confirms them, and `vainfo` on an N97 and an FP530 from the image shows that
-  hardware decoding works.
+Checked on an N97 (2026-12-18, recipe 3c24e09): the installer, the install, the
+seal from Clonezilla, the first boot and a reboot. The disk held exactly the 640
+locked packages, and `image-check` found no file outside `generated`.
+
+- The capture with Clonezilla, and writing the image to another box.
+- The present manifest on an FP530.
+- `olad.service` and `/etc/ola` as the recipe makes them: done by hand on that N97,
+  where they worked; no install has run these two steps. No real DMX interface.
 
 ## Tests
 
