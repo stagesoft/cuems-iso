@@ -372,6 +372,7 @@ def test_the_born_state_is_set_by_the_role_command_on_the_templates(setup):
     assert '00000000-0000-0000-0000-000000000000' in box.at_role
     assert 'AP_ARMED=no' in box.read('etc/cuems/net-mode.conf')
     assert ['systemctl', 'disable', 'cuems-nodeconf.service'] in box.commands
+    assert ['install', '-d', '-o', 'olad', '-g', 'olad', '-m', '0755', '/etc/ola'] in box.commands
     assert ['systemctl', 'enable', 'olad.service'] in box.commands
     assert box.read('etc/initramfs-tools/conf.d/resume') == 'RESUME=none\n'
 

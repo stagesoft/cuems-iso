@@ -293,6 +293,9 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
     must(['systemctl', 'disable', 'cuems-nodeconf.service'])
     # cuems-common ships the unit and no package enables it: without it the DMX player
     # waits three minutes for olad and gives up, and nothing on the box reports it.
+    # Its configuration folder is in no package either, and olad, not being root, cannot
+    # make it: the DMX patch would be lost at each restart.
+    must(['install', '-d', '-o', 'olad', '-g', 'olad', '-m', '0755', '/etc/ola'])
     must(['systemctl', 'enable', 'olad.service'])
     # Written, not applied with cuems-net-mode, which would act on the network now.
     conf = root / 'etc/cuems/net-mode.conf'
