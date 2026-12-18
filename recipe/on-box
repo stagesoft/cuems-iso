@@ -291,6 +291,9 @@ def install(root, data, trial, commit, token, run=run_command, today=None):
         write(root, f'etc/cuems/{name}', (root / STAGE / 'templates' / name).read_text())
     must(['cuems-set-role', 'controller'])
     must(['systemctl', 'disable', 'cuems-nodeconf.service'])
+    # cuems-common ships the unit and no package enables it: without it the DMX player
+    # waits three minutes for olad and gives up, and nothing on the box reports it.
+    must(['systemctl', 'enable', 'olad.service'])
     # Written, not applied with cuems-net-mode, which would act on the network now.
     conf = root / 'etc/cuems/net-mode.conf'
     if not conf.is_file():
